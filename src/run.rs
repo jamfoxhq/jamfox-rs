@@ -1,0 +1,1159 @@
+//! Running an actor: making its state, keeping it as its persistence says, and handing the
+//! handlers every batch.
+
+use std::fmt::Display;
+
+use crate::frame::{
+    ACTOR, CONNECT, Channel, DISCONNECT, FIRED, JAMFOX, Message, PLAYER, REBUILD, REFUSED, Reader,
+    START, STUBS, TIMERS, UNDELIVERED,
+};
+use crate::persistence::Keep;
+use crate::{
+    Actor, ActorType, Ctx, Decline, Pending, PlayerId, Reason, Setup, Stub, Timer, Unhandled,
+    command, encoding, profiles,
+};
+
+/// Runs `A` for as long as the instance lives. `main` calls it and does nothing else.
+///
+/// On each new instance it makes the state, then calls [`Actor::resume`], then hands the handlers
+/// every event that comes. What it keeps of the state across instances is `A`'s
+/// [`Persistence`](Actor::Persistence)'s to say. A [`Snapshot`](crate::Snapshot) actor's state is
+/// restored from the one the SDK saved, or made by [`Actor::start`] when there is none, and saved
+/// at the end of every quantum that changed it. A [`Manual`](crate::Manual) actor's is made by
+/// [`Actor::start`] on every instance, and the SDK keeps nothing of it: the start's commit deletes
+/// any state a Snapshot build of it saved, once `start` and `resume` have had it to read.
+pub fn run<A: Actor>() -> ! {
+    const {
+        assert!(
+            A::EVENTS_PER_COMMIT > 0,
+            "Actor::EVENTS_PER_COMMIT must be at least 1"
+        )
+    };
+    // Before anything reaches the runtime, so that a game that could never read a command fails
+    // its start saying why, rather than refusing every command it is sent.
+    if let Err(advice) = command::shape::<A::Command>() {
+        fail_start(advice);
+    }
+    match command::shape::<MessageOf<A>>() {
+        Err(advice) => fail_start(advice.replace("Command", "Message")),
+        Ok(variants) if variants.contains(&REFUSED) => fail_start(
+            "the Message type has a variant named Refused, which is the kind a refusal comes back \
+             as; rename it",
+        ),
+        Ok(_) => {}
+    }
+    let (channel, start) = Channel::open();
+    if let Err(why) = own_type::<A>(&start.me) {
+        fail_start(why);
+    }
+    let key = own_key::<A>(&start.me);
+    let mut setup: Setup = Ctx::new(channel, start);
+    let key = match key {
+        Ok(key) => key,
+        Err(why) => end_at_once(setup, &why),
+    };
+    let (mut kept, restored) = <A::Persistence as Keep<A>>::restore();
+    let mut state = match restored {
+        Some(state) => state,
+        None => match A::start(&mut setup, key) {
+            Ok(state) => state,
+            Err(e) => match declined(&*e) {
+                Some(reason) => end_at_once(setup, &reason),
+                None => fail_start(e),
+            },
+        },
+    };
+    if let Err(e) = state.resume(&mut setup) {
+        fail_start(e);
+    }
+    <A::Persistence as Keep<A>>::started();
+    let mut ctx: Ctx = setup.into_kind();
+    loop {
+        <A::Persistence as Keep<A>>::keep(&mut kept, &state);
+        for (index, message) in ctx.next(A::EVENTS_PER_COMMIT).into_iter().enumerate() {
+            ctx.dispatching(index);
+            dispatch(&mut state, &mut ctx, &mut kept, message);
+        }
+    }
+}
+
+/// Why `start` declined its key, when `error` is a [`Decline`] or has one in its `source` chain:
+/// a game whose `start` wraps its errors, in an enum of its own or in `anyhow`, declines as one
+/// that returns the `Decline` bare.
+fn declined(error: &(dyn std::error::Error + 'static)) -> Option<String> {
+    std::iter::successors(Some(error), |e| e.source())
+        .find_map(|e| e.downcast_ref::<Decline>())
+        .map(|decline| decline.reason().to_owned())
+}
+
+/// What `A`'s persistence holds of its state between commits.
+type Kept<A> = <<A as Actor>::Persistence as Keep<A>>::Kept;
+
+/// What other actors may send an actor of `A`'s type.
+type MessageOf<A> = <<A as Actor>::Type as ActorType>::Message;
+
+/// Whether the runtime started this actor as the type it declares, by its own address, `address`;
+/// or why not, for the start to fail on. A crate whose `actor_types!` name is not its
+/// `[actors.<name>]` in `jamfox.toml` would otherwise start, and every stub it made to its own
+/// type would name a type the game does not have. An address that names no actor, or no type, is
+/// [`own_key`]'s to answer.
+fn own_type<A: Actor>(address: &str) -> Result<(), String> {
+    let Some(stub) = Stub::at(address) else {
+        return Ok(());
+    };
+    let declared = <A::Type as ActorType>::NAME;
+    if stub.actor_type() == declared {
+        return Ok(());
+    }
+    Err(format!(
+        "the runtime started this actor as {stub}, of the type {:?}, but its crate declares its \
+         type as {declared:?}; make its name in actor_types! the one jamfox.toml gives it under \
+         [actors]",
+        stub.actor_type()
+    ))
+}
+
+/// This actor's key, read from its own address, `address`, as its type writes keys; or why it cannot
+/// be: an address that names no actor, or a key its type does not read, or reads as another, so
+/// that two spellings of one key are never two actors.
+fn own_key<A: Actor>(address: &str) -> Result<<A::Type as ActorType>::Key, String> {
+    // An embedder that names no actor, as the runtime's own tests do, gives it the key its type
+    // reads from no text, if it reads one: a `String` key's is empty.
+    if address.is_empty() {
+        return <A::Type as ActorType>::decode("").ok_or_else(|| {
+            "the runtime named no actor, and its type reads no key from none".into()
+        });
+    }
+    let stub = Stub::at(address).ok_or_else(|| {
+        format!("the runtime named this actor {address:?}, which is no actor's address")
+    })?;
+    let text = stub.key_text();
+    <A::Type as ActorType>::decode(text)
+        .filter(|key| <A::Type as ActorType>::encode(key).is_ok_and(|written| written == text))
+        .ok_or_else(|| format!("{stub}'s key, {text:?}, is not one its type writes"))
+}
+
+/// What an actor that is no actor of its type does in place of its game, `why` being why: one whose
+/// key its type does not read, which a page made by naming a key its type would never write, say,
+/// or one whose start [declined](Decline) its key. It ends at once, in its start, so that its key
+/// holds no place in its world, and refuses whatever was queued for it with why, its handlers never
+/// run. Nothing new reaches an actor that has ended.
+///
+/// What a declining start pushed before it declined, a timer it set say, is taken back first, so
+/// that the end is all the start's commit sends. Its store writes are not: each reached the runtime
+/// as it was made, so they commit with the end, and go when the ended actor is deleted.
+fn end_at_once(setup: Setup, why: &str) -> ! {
+    eprintln!("jamfox: {why}, so the actor ends");
+    let reason = encoding::sentence(why);
+    let mut ctx: Ctx = setup.into_kind();
+    ctx.discard();
+    ctx.end();
+    loop {
+        for message in ctx.next(u32::MAX).into_iter().flatten() {
+            match message.from.split_once('/') {
+                Some((PLAYER, id)) => {
+                    if let Some(player) = PlayerId::new(id.to_owned()) {
+                        ctx.refuse(&player, &message.kind, &message.meta, &reason);
+                    }
+                }
+                Some((ACTOR, _)) => {
+                    if let Some(from) = Stub::at(&message.from) {
+                        ctx.refuse_message(&from, &message.kind, &message.meta, &reason);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Hands one message to its handler, by whom it is from and of what kind. A refusal, or a message
+/// this build cannot handle, never stops the batch.
+fn dispatch<A: Actor>(
+    state: &mut A,
+    ctx: &mut Ctx,
+    kept: &mut Kept<A>,
+    message: Result<Message, String>,
+) {
+    let message = match message {
+        Ok(message) => message,
+        Err(what) => return disagree(what),
+    };
+    match message.from.split_once('/') {
+        Some((PLAYER, id)) => from_player(state, ctx, id, &message),
+        Some((ACTOR, _)) => from_actor(state, ctx, &message),
+        Some((JAMFOX, STUBS)) => from_stubs(state, ctx, &message),
+        Some((JAMFOX, TIMERS)) => from_timers(state, ctx, kept, &message),
+        Some((JAMFOX, profiles::SERVICE)) => from_profiles(state, ctx, &message),
+        Some((JAMFOX, _)) => disagree(format_args!(
+            "a message came from {:?}, a service this build takes nothing from",
+            message.from
+        )),
+        // Another realm's message is not the runtime's to have got wrong: once actors message each
+        // other, it is a peer's, which a rebuild against the runtime would not change.
+        Some(_) => eprintln!(
+            "jamfox: a message from {:?}, which this build takes no messages from",
+            message.from
+        ),
+        None => disagree(format_args!(
+            "a message came from {:?}, which is not an address",
+            message.from
+        )),
+    }
+}
+
+/// A command from the player whose id is `id`: decoded, then accepted or refused by the actor, or
+/// refused by the SDK when it does not decode. A refusal goes back to the player with the
+/// command's meta, whatever its length: the runtime bounds only a request's meta, and a refusal is
+/// a message to a player.
+fn from_player<A: Actor>(state: &mut A, ctx: &mut Ctx, id: &str, message: &Message) {
+    let Some(player) = PlayerId::new(id.to_owned()) else {
+        return disagree(format_args!(
+            "a command came from a player whose id is {} bytes, where a player's id is 1 to {}",
+            id.len(),
+            crate::player::ID_LIMIT
+        ));
+    };
+
+    ctx.handling(message.at);
+    let refused = match command::decode::<A::Command>(&message.kind, &message.payload) {
+        Ok(command) => A::on_command(Pending::new(state, ctx), player.clone(), command)
+            .err()
+            .map(|refusal| refusal.reason),
+        // The SDK's own refusals are sentences, which a page reads as it reads any reason that is
+        // a string.
+        Err(sentence) => Some(encoding::sentence(&sentence)),
+    };
+    if let Some(reason) = refused {
+        ctx.refuse(&player, &message.kind, &message.meta, &reason);
+    }
+}
+
+/// A message from another actor: decoded, then taken or refused by the actor, or refused by the
+/// SDK when it does not decode, as a command is; or the refusal of one of this actor's, which
+/// reaches `on_unhandled`.
+fn from_actor<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
+    let Some(from) = Stub::at(&message.from) else {
+        return disagree(format_args!(
+            "a message came from {:?}, which names no actor",
+            message.from
+        ));
+    };
+    ctx.handling(message.at);
+    if message.kind == REFUSED {
+        // Every SDK writes a refusal so, as the `jamfox:v0` contract says; a payload that is none
+        // is from an actor that keeps to no SDK, and says nothing this build can hand on.
+        let Some((kind, reason)) = command::refused(&message.payload) else {
+            return eprintln!(
+                "jamfox: a Refused from {from} is not a refusal's kind and reason, so it was skipped"
+            );
+        };
+        let why = Unhandled::Refused(Reason::new(reason));
+        return state.on_unhandled(ctx, from, &kind, &message.meta, why);
+    }
+    let refused = match command::decode::<MessageOf<A>>(&message.kind, &message.payload) {
+        Ok(decoded) => A::on_message(Pending::new(state, ctx), from.clone(), decoded)
+            .err()
+            .map(|refusal| refusal.reason),
+        Err(sentence) => Some(encoding::sentence(&sentence.replace("command", "message"))),
+    };
+    if let Some(reason) = refused {
+        ctx.refuse_message(&from, &message.kind, &message.meta, &reason);
+    }
+}
+
+/// An `Undelivered` from `jamfox/stubs`: one of this actor's messages will never be delivered,
+/// which reaches `on_unhandled`.
+fn undelivered<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
+    let mut fields = Reader::new(&message.payload);
+    let read = (|| {
+        let to = fields.text("receiver")?;
+        let why = fields.text("reason")?;
+        // Appended to the notice in v0, so a runtime from before then leaves it out.
+        let kind = fields.appended_text("kind")?.unwrap_or_default();
+        Ok::<_, String>((to, why, kind))
+    })();
+    let (to, why, kind) = match read {
+        Ok(read) => read,
+        Err(why) => return unreadable(message, why),
+    };
+    let Some(to) = Stub::at(to) else {
+        return unreadable(message, format!("its receiver {to:?} names no actor"));
+    };
+    let why = match why {
+        "NoSuchActor" => Unhandled::NoSuchActor,
+        "TooManyActors" => Unhandled::TooManyActors,
+        "TooBig" => Unhandled::TooBig,
+        "Failed" => Unhandled::Failed,
+        other => Unhandled::Undelivered(other.to_owned()),
+    };
+    ctx.handling(message.at);
+    state.on_unhandled(ctx, to, kind, &message.meta, why);
+}
+
+/// A message from `jamfox/stubs`: a peer arriving or leaving, of which a player's reaches the
+/// actor and any other's is passed over, or one of the actor's messages never to be delivered. The
+/// start comes only first, and [`Channel::open`](crate::frame::Channel::open) takes it.
+fn from_stubs<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
+    if message.kind == UNDELIVERED {
+        return undelivered(state, ctx, message);
+    }
+    let mut fields = Reader::new(&message.payload);
+    let arrived = match message.kind.as_str() {
+        CONNECT => true,
+        DISCONNECT => false,
+        START => return disagree("jamfox/stubs sent a second Start"),
+        other => return unknown(other, &message.from),
+    };
+    let peer = match fields.peer("peer") {
+        Ok(read) => read,
+        Err(why) => return unreadable(message, why),
+    };
+    // Only players hold stubs to an actor for now; another realm's peer is one this build has no
+    // handler for.
+    let Some(player) = peer else {
+        return;
+    };
+    ctx.handling(message.at);
+    if arrived {
+        ctx.connected(player.clone());
+        state.on_connect(ctx, player);
+    } else {
+        ctx.disconnected(&player);
+        state.on_disconnect(ctx, player);
+    }
+}
+
+/// A message from `jamfox/timers`: a timer's firing.
+fn from_timers<A: Actor>(state: &mut A, ctx: &mut Ctx, kept: &mut Kept<A>, message: &Message) {
+    if message.kind != FIRED {
+        return unknown(&message.kind, &message.from);
+    }
+    let mut fields = Reader::new(&message.payload);
+    let read = fields.text("name").and_then(|name| {
+        let set_for = fields.instant("instant set for")?;
+        Ok((name.to_owned(), set_for))
+    });
+    let (name, set_for) = match read {
+        Ok(read) => read,
+        Err(why) => return unreadable(message, why),
+    };
+    // The message's own instant is when the timer fell due, which reaches nothing in the SDK: a
+    // firing's event time is the instant its timer was set for, `Timer::at`, which is what a
+    // repeating timer keeps its phase by.
+    ctx.handling(set_for);
+    ctx.fire(state, Timer { name, at: set_for }, kept);
+}
+
+/// A reply from `jamfox/profiles`, about the player its meta names.
+fn from_profiles<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
+    let Some(player) = profiles::about(&message.meta) else {
+        return disagree(format_args!(
+            "a reply came from jamfox/profiles about {:?}, which is no player",
+            String::from_utf8_lossy(&message.meta)
+        ));
+    };
+    // When the reply was queued for this actor, which may be well before this quantum.
+    ctx.handling(message.at);
+    state.on_profile(
+        ctx,
+        player,
+        profiles::reply(&message.kind, &message.payload),
+    );
+}
+
+/// Says that a runtime service sent a kind of message this build does not know.
+fn unknown(kind: &str, from: &str) {
+    disagree(format_args!(
+        "{from} sent a message of kind {kind:?}, which this build does not know"
+    ));
+}
+
+/// Says that a runtime service's message did not hold what its kind carries.
+fn unreadable(message: &Message, why: String) {
+    disagree(format_args!(
+        "a {} from {} could not be read: {why}",
+        message.kind, message.from
+    ));
+}
+
+/// Says on stderr that the runtime handed over something this build cannot have asked for, and
+/// carries on with the rest of the batch: a crash would end the instance and have the batch's
+/// messages handed over again one at a time, only for this one to be dropped once it crashed
+/// alone.
+fn disagree(what: impl Display) {
+    eprintln!("jamfox: {what}; {REBUILD}");
+}
+
+/// Fails the start: says why on stderr and traps, so that nothing the start did commits.
+pub(crate) fn fail_start(why: impl Display) -> ! {
+    eprintln!("jamfox: start failed: {why}");
+    std::process::abort()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::{Deserialize, Serialize};
+
+    use super::*;
+    use crate::frame::{Address, Out, Payload, time};
+    use crate::{Error, Manual, Next, Profile, ProfileError, Refusal};
+
+    /// An actor type that writes down every handler call.
+    #[derive(Default)]
+    struct Log {
+        seen: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    enum Command {
+        Say { text: String },
+        Refuse { why: String },
+        Arm { name: String },
+        Quiet,
+        End,
+    }
+
+    #[derive(Serialize)]
+    struct Said {
+        text: String,
+    }
+
+    /// What other actors may send the log.
+    #[derive(Serialize, Deserialize)]
+    enum Note {
+        Seat { n: u32 },
+        Turn,
+    }
+
+    crate::actor_types! { Logged = "log": Note, key String; }
+
+    fn names(ctx: &Ctx) -> String {
+        let players = ctx.players();
+        players
+            .iter()
+            .map(PlayerId::as_str)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    impl Actor for Log {
+        type Command = Command;
+        type Type = Logged;
+        type Persistence = Manual;
+
+        fn start(_: &mut Setup, _: String) -> Result<Self, Error> {
+            Ok(Log::default())
+        }
+
+        fn on_message(state: Pending<'_, Self>, from: Stub, note: Note) -> Result<(), Refusal> {
+            match note {
+                Note::Seat { n } => state.accept().0.seen.push(format!("{from} seated {n}")),
+                Note::Turn => return Err(state.refuse("not now")),
+            }
+            Ok(())
+        }
+
+        fn on_unhandled(&mut self, _: &mut Ctx, to: Stub, kind: &str, meta: &[u8], why: Unhandled) {
+            let meta = String::from_utf8_lossy(meta);
+            self.seen
+                .push(format!("{kind} to {to} with {meta}: {why:?}"));
+        }
+
+        fn on_command(
+            state: Pending<'_, Self>,
+            player: PlayerId,
+            command: Command,
+        ) -> Result<(), Refusal> {
+            match command {
+                Command::Say { text } => {
+                    let (log, ctx) = state.accept();
+                    log.seen.push(format!("{player} said {text}"));
+                    ctx.send(&player, Said { text }).unwrap();
+                }
+                Command::Refuse { why } => return Err(state.refuse(why)),
+                Command::Arm { name } => state.accept().1.set_timer(&name, time(9)),
+                Command::Quiet => {}
+                Command::End => state.accept().1.end(),
+            }
+            Ok(())
+        }
+
+        fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
+            let at = ctx.event_time();
+            self.seen
+                .push(format!("{player} connected at {at:?}, to {}", names(ctx)));
+        }
+
+        fn on_disconnect(&mut self, ctx: &mut Ctx, player: PlayerId) {
+            self.seen.push(format!("{player} left {}", names(ctx)));
+        }
+
+        fn on_timer(&mut self, ctx: &mut Ctx, timer: Timer) -> Next {
+            let at = ctx.event_time();
+            self.seen.push(format!(
+                "{} fired at {at:?}, for {:?}",
+                timer.name, timer.at
+            ));
+            if timer.name == "again" {
+                ctx.set_timer("again", time(20));
+            }
+            Next::Done
+        }
+
+        fn on_profile(
+            &mut self,
+            ctx: &mut Ctx,
+            player: PlayerId,
+            profile: Result<Profile, ProfileError>,
+        ) {
+            let at = ctx.event_time();
+            self.seen.push(format!("{player} is {profile:?} at {at:?}"));
+        }
+    }
+
+    fn message(from: &str, kind: &str, at: u64, meta: &[u8], payload: Payload) -> Message {
+        Message {
+            from: from.to_owned(),
+            kind: kind.to_owned(),
+            at: time(at),
+            meta: meta.to_vec(),
+            payload: payload.into_bytes(),
+        }
+    }
+
+    /// `json` as a page's client writes the value it holds, or nothing for no text.
+    fn mp(json: &str) -> Vec<u8> {
+        if json.is_empty() {
+            return Vec::new();
+        }
+        let value: serde_json::Value = serde_json::from_str(json).expect("the test's JSON");
+        rmp_serde::to_vec(&value).expect("a JSON value writes")
+    }
+
+    /// A command from `from`, with `meta`, whose payload holds what `json` does.
+    fn command_with(from: &str, meta: &[u8], kind: &str, json: &str) -> Result<Message, String> {
+        Ok(Message {
+            from: format!("player/{from}"),
+            kind: kind.to_owned(),
+            at: time(1),
+            meta: meta.to_vec(),
+            payload: mp(json),
+        })
+    }
+
+    fn command(from: &str, kind: &str, payload: &str) -> Result<Message, String> {
+        command_with(from, b"", kind, payload)
+    }
+
+    fn connect(player: &str, at: u64) -> Result<Message, String> {
+        let payload = Payload::default().text(&format!("player/{player}"));
+        Ok(message("jamfox/stubs", "Connect", at, b"", payload))
+    }
+
+    fn disconnect(player: &str, at: u64) -> Result<Message, String> {
+        let payload = Payload::default().text(&format!("player/{player}"));
+        Ok(message("jamfox/stubs", "Disconnect", at, b"", payload))
+    }
+
+    /// A firing of timer `name`, set for instant 2 and due at 3.
+    fn fired(name: &str) -> Result<Message, String> {
+        let payload = Payload::default().text(name).u64(2);
+        Ok(message("jamfox/timers", "Fired", 3, b"", payload))
+    }
+
+    /// A reply from `jamfox/profiles` about `meta`, queued at `at`.
+    fn replied(meta: &[u8], at: u64, kind: &str, payload: Payload) -> Result<Message, String> {
+        Ok(message("jamfox/profiles", kind, at, meta, payload))
+    }
+
+    /// `out` as the outbox holds it.
+    fn to(player: &str, kind: &str, meta: &[u8], payload: &[u8]) -> Vec<u8> {
+        Out {
+            to: &[Address::player(player)],
+            kind,
+            meta,
+            payload,
+        }
+        .encode()
+    }
+
+    /// Dispatches `messages` in order, and returns what the actor saw and the outbox they wrote.
+    fn handle(messages: Vec<Result<Message, String>>) -> (Vec<String>, Vec<u8>) {
+        let (mut state, mut ctx) = (Log::default(), Ctx::unattached());
+        for message in messages {
+            dispatch(&mut state, &mut ctx, &mut (), message);
+        }
+        (state.seen, ctx.written())
+    }
+
+    /// The payload of a refusal of a `kind` for `reason`, a sentence: the kind and the reason.
+    fn refusal(kind: &str, reason: &str) -> Vec<u8> {
+        command::refusal(kind, &encoding::sentence(reason))
+    }
+
+    /// A refusal of a message of `kind` from the actor `from` that carried `meta`, for `reason`.
+    fn refusal_to(from: &str, kind: &str, meta: &[u8], reason: &str) -> Vec<u8> {
+        let payload = refusal(kind, reason);
+        Out {
+            to: &[Address::actor(from)],
+            kind: "Refused",
+            meta,
+            payload: &payload,
+        }
+        .encode()
+    }
+
+    /// A message whose sender's type is no actor type's name, a slug, is passed over: no handler
+    /// hears it and nothing goes back, since no reply could reach a sender no game can have.
+    #[test]
+    fn a_message_from_a_type_that_is_no_slug_is_passed_over() {
+        let seat = || Payload::default().raw(&mp(r#"{"n":2}"#));
+        let (seen, written) = handle(
+            [
+                "actor/lobby/x.main",
+                "actor/Lobby.main",
+                "actor/-lobby.main",
+            ]
+            .into_iter()
+            .map(|from| Ok(message(from, "Seat", 1, b"s", seat())))
+            .collect(),
+        );
+        assert!(seen.is_empty(), "{seen:?}");
+        assert!(written.is_empty());
+    }
+
+    /// Another actor's message reaches `on_message`, decoded; one it refuses goes back to its
+    /// sender with its meta, and so does one the build cannot read, refused by the SDK as a command
+    /// it cannot read is.
+    #[test]
+    fn a_message_from_an_actor_reaches_on_message_and_a_refusal_goes_back_with_its_kind() {
+        let json = |text: &str| Payload::default().raw(&mp(text));
+        let (seen, written) = handle(vec![
+            Ok(message(
+                "actor/lobby.main",
+                "Seat",
+                1,
+                b"s",
+                json(r#"{"n":2}"#),
+            )),
+            Ok(message(
+                "actor/lobby.main",
+                "Turn",
+                1,
+                b"t",
+                Payload::default(),
+            )),
+            Ok(message(
+                "actor/lobby.main",
+                "Fly",
+                1,
+                b"f",
+                Payload::default(),
+            )),
+        ]);
+
+        assert_eq!(seen, ["actor/lobby.main seated 2"]);
+        let mut refused = refusal_to("lobby.main", "Turn", b"t", "not now");
+        refused.extend(refusal_to(
+            "lobby.main",
+            "Fly",
+            b"f",
+            "no handler for message Fly; this game takes Seat, Turn",
+        ));
+        assert_eq!(written, refused);
+    }
+
+    /// A refusal of one of the actor's messages, and a notice that one will never be delivered,
+    /// both reach `on_unhandled`, with the message's kind and meta: the refusal names the kind
+    /// beside its reason, and the notice after its reason. A `Refused` that is no refusal, which
+    /// no SDK writes, reaches no handler.
+    #[test]
+    fn a_refusal_and_a_notice_reach_on_unhandled() {
+        let refused = Payload::default().raw(&refusal("Seat", "full"));
+        let bare = Payload::default().raw(&encoding::sentence("full"));
+        let notice = Payload::default()
+            .text("actor/tavern.main")
+            .text("NoSuchActor")
+            .text("Seat");
+        let (seen, written) = handle(vec![
+            Ok(message("actor/table.main", "Refused", 1, b"m", refused)),
+            Ok(message("actor/table.main", "Refused", 1, b"b", bare)),
+            Ok(message("jamfox/stubs", "Undelivered", 1, b"x", notice)),
+        ]);
+
+        assert_eq!(
+            seen,
+            [
+                r#"Seat to actor/table.main with m: Refused(Reason("full"))"#,
+                "Seat to actor/tavern.main with x: NoSuchActor",
+            ]
+        );
+        assert!(written.is_empty());
+    }
+
+    /// Every payload the runtime writes, as this build knows it.
+    fn from_the_runtime() -> Vec<(&'static str, &'static str, &'static [u8], Payload)> {
+        vec![
+            (
+                "jamfox/stubs",
+                "Connect",
+                b"",
+                Payload::default().text("player/bob").u64(3),
+            ),
+            (
+                "jamfox/stubs",
+                "Disconnect",
+                b"",
+                Payload::default().text("player/bob"),
+            ),
+            (
+                "jamfox/stubs",
+                "Undelivered",
+                b"x",
+                Payload::default()
+                    .text("actor/tavern.main")
+                    .text("TooBig")
+                    .text("Seat"),
+            ),
+            (
+                "jamfox/timers",
+                "Fired",
+                b"",
+                Payload::default().text("t").u64(2),
+            ),
+            (
+                "jamfox/profiles",
+                "Found",
+                b"bob",
+                Payload::default().bytes(br#"{"handle":"bo"}"#),
+            ),
+            ("jamfox/profiles", "NotFound", b"bob", Payload::default()),
+            (
+                "jamfox/profiles",
+                "Unavailable",
+                b"bob",
+                Payload::default().text("later"),
+            ),
+        ]
+    }
+
+    /// A field a newer runtime appends to any of its payloads is passed over: each reaches its
+    /// handler as it would without it, rather than being dropped as one this build cannot read.
+    #[test]
+    fn a_payload_with_fields_appended_reaches_its_handler_as_without_them() {
+        let messages = |appended: bool| {
+            from_the_runtime()
+                .into_iter()
+                .map(|(from, kind, meta, payload)| {
+                    let payload = if appended {
+                        payload.u64(7).text("new")
+                    } else {
+                        payload
+                    };
+                    Ok(message(from, kind, 3, meta, payload))
+                })
+                .collect()
+        };
+
+        let (seen, written) = handle(messages(true));
+
+        assert_eq!((seen.clone(), written.clone()), handle(messages(false)));
+        assert_eq!(seen.len(), from_the_runtime().len(), "{seen:?}");
+    }
+
+    /// An `Undelivered` from a runtime older than its `kind`, which ends after its reason, still
+    /// reaches `on_unhandled`, with no kind; one cut short inside its kind does not read.
+    #[test]
+    fn an_undelivered_without_its_kind_reaches_on_unhandled_with_none() {
+        let without = Payload::default().text("actor/tavern.main").text("TooBig");
+        let cut = Payload::default()
+            .text("actor/tavern.main")
+            .text("TooBig")
+            .raw(&[9, 0, 0, 0, b'S']);
+        let (seen, written) = handle(vec![
+            Ok(message("jamfox/stubs", "Undelivered", 1, b"x", without)),
+            Ok(message("jamfox/stubs", "Undelivered", 1, b"y", cut)),
+        ]);
+
+        assert_eq!(seen, [" to actor/tavern.main with x: TooBig"]);
+        assert!(written.is_empty());
+    }
+
+    /// An `Undelivered` whose reason this build does not know still tells the sender its message
+    /// will never run, naming the runtime's reason.
+    #[test]
+    fn an_undelivered_for_a_reason_this_build_does_not_know_reaches_on_unhandled() {
+        let notice = Payload::default()
+            .text("actor/tavern.main")
+            .text("Evicted")
+            .text("Seat");
+        let (seen, written) = handle(vec![Ok(message(
+            "jamfox/stubs",
+            "Undelivered",
+            1,
+            b"x",
+            notice,
+        ))]);
+
+        assert_eq!(
+            seen,
+            [r#"Seat to actor/tavern.main with x: Undelivered("Evicted")"#]
+        );
+        assert!(written.is_empty());
+    }
+
+    #[test]
+    fn the_players_change_before_the_handler_of_a_connect_or_a_disconnect_runs() {
+        let (seen, written) = handle(vec![
+            connect("bob", 5),
+            connect("alice", 6),
+            disconnect("bob", 7),
+        ]);
+        assert_eq!(
+            seen,
+            [
+                format!("bob connected at {:?}, to bob", time(5)),
+                format!("alice connected at {:?}, to alice,bob", time(6)),
+                "bob left alice".to_owned(),
+            ]
+        );
+        assert!(written.is_empty());
+    }
+
+    #[test]
+    fn a_connect_is_handled_every_time_it_comes() {
+        let (seen, _) = handle(vec![connect("bob", 5), connect("bob", 5)]);
+        assert_eq!(seen.len(), 2);
+    }
+
+    #[test]
+    fn an_accepted_command_runs_and_one_neither_accepted_nor_refused_changes_nothing() {
+        let (seen, written) = handle(vec![
+            command("bob", "Say", r#"{"text":"hi"}"#),
+            command("bob", "Quiet", ""),
+        ]);
+        assert_eq!(seen, ["bob said hi"]);
+        assert_eq!(written, to("bob", "Said", b"", &mp(r#"{"text":"hi"}"#)));
+    }
+
+    /// The refusal carries the command's meta back byte for byte, whatever the bytes are and
+    /// however many, so the player's client can tell which of its commands it refuses: the runtime
+    /// bounds only a request's meta, and a refusal is a message to a player.
+    /// An end is one frame to the runtime's `jamfox/actor`, which its commit keeps.
+    #[test]
+    fn an_end_is_an_end_to_jamfox_actor() {
+        let (seen, written) = handle(vec![command("bob", "End", "")]);
+        let end = Out {
+            to: &[Address::jamfox(crate::frame::ACTOR_SERVICE)],
+            kind: crate::frame::END,
+            meta: &[],
+            payload: &[],
+        }
+        .encode();
+        assert!(seen.is_empty());
+        assert_eq!(written, end);
+    }
+
+    #[test]
+    fn a_refusal_reaches_the_sender_of_the_command_with_its_meta_and_its_reason_as_json() {
+        for meta in [vec![0xFF, 0, 7], vec![0xA5; 1_000]] {
+            let (seen, written) = handle(vec![command_with(
+                "bob",
+                &meta,
+                "Refuse",
+                r#"{"why":"no"}"#,
+            )]);
+            assert!(seen.is_empty());
+            assert_eq!(
+                written,
+                to("bob", "Refused", &meta, &refusal("Refuse", "no"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_that_does_not_decode_is_refused_with_a_sentence_and_the_batch_goes_on() {
+        let (seen, written) = handle(vec![
+            command_with("bob", b"1", "Bogus", ""),
+            command_with("carol", b"2", "Say", r#"{"text":5}"#),
+            command("bob", "Say", r#"{"text":"still here"}"#),
+        ]);
+        assert_eq!(seen, ["bob said still here"]);
+        let unknown = to(
+            "bob",
+            "Refused",
+            b"1",
+            &refusal(
+                "Bogus",
+                "no handler for command Bogus; this game takes Say, Refuse, Arm, Quiet, End",
+            ),
+        );
+        let undecodable = to(
+            "carol",
+            "Refused",
+            b"2",
+            &refusal(
+                "Say",
+                "Say could not be decoded: invalid type: integer `5`, expected a string",
+            ),
+        );
+        let said = to("bob", "Said", b"", &mp(r#"{"text":"still here"}"#));
+        assert_eq!(written, [unknown, undecodable, said].concat());
+    }
+
+    /// The runtime takes a handled firing's timer down at the commit, so the SDK writes nothing for
+    /// it, and the rest of the batch reads it as gone, as the store will have it. The handler is
+    /// told the instant the timer was set for, not the one it fell due at.
+    #[test]
+    fn a_handled_firing_reads_as_gone_and_writes_nothing() {
+        let (mut state, mut ctx) = (Log::default(), Ctx::unattached());
+        dispatch(&mut state, &mut ctx, &mut (), fired("t"));
+        assert_eq!(
+            state.seen,
+            [format!("t fired at {:?}, for {:?}", time(2), time(2))]
+        );
+        assert_eq!(ctx.timer("t"), None);
+        assert!(ctx.written().is_empty());
+    }
+
+    fn set(name: &str, at: u64) -> Vec<u8> {
+        let payload = Payload::default().text(name).u64(at).into_bytes();
+        Out {
+            to: &[Address::jamfox("timers")],
+            kind: "Set",
+            meta: &[],
+            payload: &payload,
+        }
+        .encode()
+    }
+
+    #[test]
+    fn a_firing_whose_handler_set_its_timer_again_is_left_standing() {
+        let (seen, written) = handle(vec![fired("again")]);
+        assert_eq!(
+            seen,
+            [format!("again fired at {:?}, for {:?}", time(2), time(2))]
+        );
+        assert_eq!(written, set("again", 20));
+    }
+
+    #[test]
+    fn a_firing_whose_name_the_batch_has_changed_is_passed_over() {
+        let (seen, written) = handle(vec![
+            command("bob", "Arm", r#"{"name":"t"}"#),
+            fired("t"),
+            fired("u"),
+            fired("u"),
+        ]);
+        // t was set again before its firing came up; u's second firing reads it as gone.
+        assert_eq!(
+            seen,
+            [format!("u fired at {:?}, for {:?}", time(2), time(2))]
+        );
+        assert_eq!(written, set("t", 9));
+    }
+
+    /// A reply carries its lookup's meta back, so it reaches `on_profile` about the player its
+    /// lookup was about with nothing kept between the two, which is what lets an instance that
+    /// never asked handle it, in whatever order the replies come. Its handler is told when the
+    /// reply was queued.
+    #[test]
+    fn a_profile_reply_reaches_on_profile_about_the_player_its_meta_names() {
+        let (seen, written) = handle(vec![
+            replied(
+                b"bob",
+                4,
+                "Found",
+                Payload::default().bytes(br#"{"handle":"bo"}"#),
+            ),
+            replied(b"alice", 5, "NotFound", Payload::default()),
+            replied(
+                b"carol",
+                6,
+                "Unavailable",
+                Payload::default().text("too slow"),
+            ),
+        ]);
+        assert_eq!(
+            seen,
+            [
+                format!(r#"bob is Ok(Profile {{ handle: "bo" }}) at {:?}"#, time(4)),
+                format!("alice is Err(NotFound) at {:?}", time(5)),
+                format!(r#"carol is Err(Unavailable("too slow")) at {:?}"#, time(6)),
+            ]
+        );
+        assert!(written.is_empty());
+    }
+
+    /// Messages this build cannot have been sent, one of each kind, and then a command.
+    fn disagreements() -> Vec<Result<Message, String>> {
+        let long = "x".repeat(65);
+        vec![
+            replied(b"", 1, "Found", Payload::default().bytes(b"{}")),
+            replied(&[0xFF], 1, "NotFound", Payload::default()),
+            Ok(message(
+                "jamfox/stubs",
+                "Start",
+                4,
+                b"",
+                Payload::default().u64(0),
+            )),
+            Ok(message("jamfox/stubs", "Pause", 1, b"", Payload::default())),
+            Ok(message("jamfox/timers", "Set", 1, b"", Payload::default())),
+            Ok(message("jamfox/llm", "Said", 1, b"", Payload::default())),
+            Ok(message("nobody", "Hi", 1, b"", Payload::default())),
+            command("", "Say", r#"{"text":"nobody"}"#),
+            command(&long, "Say", r#"{"text":"too long"}"#),
+            Ok(message(
+                "jamfox/stubs",
+                "Connect",
+                1,
+                b"",
+                Payload::default(),
+            )),
+            Err("an inbox frame could not be read: its kind is cut short".to_owned()),
+            command("bob", "Say", r#"{"text":"after"}"#),
+        ]
+    }
+
+    #[test]
+    fn what_this_build_cannot_have_been_sent_reaches_no_handler_and_no_player() {
+        let (seen, written) = handle(disagreements());
+        // Each wrote a line to stderr instead, and the batch went on.
+        assert_eq!(seen, ["bob said after"]);
+        assert_eq!(written, to("bob", "Said", b"", &mp(r#"{"text":"after"}"#)));
+    }
+
+    /// A message from another realm reaches no handler either, and the batch goes on, but it is
+    /// not the runtime's, so its line on stderr does not advise rebuilding.
+    #[test]
+    fn a_message_from_another_realm_reaches_no_handler() {
+        let (seen, written) = handle(vec![
+            Ok(message("elsewhere/x", "Hi", 1, b"", Payload::default())),
+            command("bob", "Say", r#"{"text":"after"}"#),
+        ]);
+        assert_eq!(seen, ["bob said after"]);
+        assert_eq!(written, to("bob", "Said", b"", &mp(r#"{"text":"after"}"#)));
+    }
+
+    /// Each message this build cannot have been sent is said on stderr, a `jamfox: ` line apiece
+    /// ending in the advice to rebuild, and one from another realm in a line of its own without
+    /// it. A test cannot read its own process's stderr, so this one starts this test binary again
+    /// for itself alone, where it handles the messages, and reads what that process wrote. Not on
+    #[test]
+    fn an_actor_started_as_its_own_type_or_as_none_starts() {
+        assert_eq!(own_type::<Log>("actor/log.main"), Ok(()));
+        // The runtime's own tests name no actor.
+        assert_eq!(own_type::<Log>(""), Ok(()));
+        assert_eq!(own_key::<Log>("actor/log.main"), Ok("main".to_owned()));
+    }
+
+    #[test]
+    fn an_actor_started_as_another_type_says_which_two() {
+        assert_eq!(
+            own_type::<Log>("actor/table.7"),
+            Err(
+                "the runtime started this actor as actor/table.7, of the type \"table\", but its \
+                 crate declares its type as \"log\"; make its name in actor_types! the one \
+                 jamfox.toml gives it under [actors]"
+                    .to_owned()
+            )
+        );
+    }
+
+    /// wasm32-wasip1, which starts no processes.
+    #[cfg(not(target_os = "wasi"))]
+    #[test]
+    fn what_this_build_cannot_have_been_sent_is_said_on_stderr() {
+        // Set in the process the test starts.
+        const DISAGREEING: &str = "JAMFOX_SDK_TEST_DISAGREEING";
+        if std::env::var_os(DISAGREEING).is_some() {
+            let mut messages = disagreements();
+            messages.insert(
+                0,
+                Ok(message("elsewhere/x", "Hi", 1, b"", Payload::default())),
+            );
+            handle(messages);
+            return;
+        }
+        let me = std::env::current_exe().expect("a test knows where its binary is");
+        let run = std::process::Command::new(me)
+            .args([
+                "--exact",
+                "run::tests::what_this_build_cannot_have_been_sent_is_said_on_stderr",
+                "--nocapture",
+            ])
+            .env(DISAGREEING, "1")
+            .output()
+            .expect("the test binary runs");
+
+        assert!(run.status.success(), "{run:?}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        let said: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with("jamfox: "))
+            .collect();
+        let line = |what: &str| format!("jamfox: {what}; {REBUILD}");
+        assert_eq!(
+            said,
+            [
+                "jamfox: a message from \"elsewhere/x\", which this build takes no messages from"
+                    .to_owned(),
+                line("a reply came from jamfox/profiles about \"\", which is no player"),
+                line("a reply came from jamfox/profiles about \"\u{FFFD}\", which is no player"),
+                line("jamfox/stubs sent a second Start"),
+                line(
+                    "jamfox/stubs sent a message of kind \"Pause\", which this build does not know"
+                ),
+                line(
+                    "jamfox/timers sent a message of kind \"Set\", which this build does not know"
+                ),
+                line("a message came from \"jamfox/llm\", a service this build takes nothing from"),
+                line("a message came from \"nobody\", which is not an address"),
+                line(
+                    "a command came from a player whose id is 0 bytes, where a player's id is 1 \
+                     to 64"
+                ),
+                line(
+                    "a command came from a player whose id is 65 bytes, where a player's id is \
+                     1 to 64"
+                ),
+                line("a Connect from jamfox/stubs could not be read: its peer is cut short"),
+                line("an inbox frame could not be read: its kind is cut short"),
+            ]
+        );
+    }
+
+    /// A game's own error, which wraps what went wrong and gives it as its source.
+    #[derive(Debug)]
+    enum StartError {
+        Declined(Decline),
+    }
+
+    impl std::fmt::Display for StartError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the start failed")
+        }
+    }
+
+    impl std::error::Error for StartError {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            match self {
+                StartError::Declined(decline) => Some(decline),
+            }
+        }
+    }
+
+    #[test]
+    fn a_decline_declines_bare_or_anywhere_in_the_source_chain() {
+        let bare: Error = Decline::new("off the map").into();
+        assert_eq!(declined(&*bare).as_deref(), Some("off the map"));
+
+        let wrapped: Error = StartError::Declined(Decline::new("region (99, 0)")).into();
+        assert_eq!(declined(&*wrapped).as_deref(), Some("region (99, 0)"));
+
+        let failed: Error = "the board did not load".into();
+        assert_eq!(declined(&*failed), None);
+    }
+}

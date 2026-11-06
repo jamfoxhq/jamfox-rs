@@ -1,0 +1,16 @@
+# A lobby that opens numbered tables, and the tables, which welcome whoever sits down and close when
+# a player closes one. Build and test it with `jamfox build` and `jamfox test`, and try it in a
+# browser with `jamfox serve`; a game of your own adds `game = "<owner>/<slug>"` to deploy.
+
+[actors.lobby]
+rust = "lobby"
+
+[actors.table]
+rust = "table"
+
+[ui]
+dir = "ui"
+
+[catalogue]
+title = "Tables"
+tagline = "A lobby that opens tables, and the tables it opens."

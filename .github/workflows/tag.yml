@@ -1,0 +1,37 @@
+# Tags main's head as the release its Cargo.toml names, v<version>, run by hand: once main's ci has
+# passed on that commit, and only if no tag of that name exists. Games pin a tag, and a tag never
+# moves.
+name: tag
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Tag main's head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          tag="v$version"
+          [ -n "$version" ] || { echo "Cargo.toml names no version" >&2; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag exists already; raise the version in Cargo.toml first" >&2
+            exit 1
+          fi
+          passed=$(gh run list --workflow ci.yml --commit "$sha" --status success --json databaseId --jq length)
+          [ "$passed" -gt 0 ] || { echo "ci has not passed on main's head, $sha" >&2; exit 1; }
+          git tag "$tag" "$sha"
+          git push origin "refs/tags/$tag"
+          echo "tagged $sha as $tag"

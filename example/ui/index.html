@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tables</title>
+  </head>
+  <body>
+    <p id="me"></p>
+    <h1>Open tables</h1>
+    <ul id="tables"></ul>
+    <!-- Not a form: a page sandboxed without allow-forms never submits one, so a table is opened
+         when the button is clicked. -->
+    <p>
+      <label>Table <input id="number" type="number" min="0" value="1" /></label>
+      <button id="open" type="button">Open</button>
+    </p>
+    <h2 id="at"></h2>
+    <p id="welcome"></p>
+    <button id="close" type="button" hidden>Close the table</button>
+
+    <script src="/_jamfox/client.js"></script>
+    <script src="tables.js"></script>
+  </body>
+</html>

@@ -1,0 +1,19 @@
+[package]
+name = "tables-table"
+description = "The example game's table: it welcomes whoever sits down, and closes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "table"
+path = "src/main.rs"
+
+[dependencies]
+jamfox.workspace = true
+tables-types.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
