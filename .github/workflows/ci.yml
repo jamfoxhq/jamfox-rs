@@ -1,0 +1,51 @@
+# ci.sh, on every push to main and every pull request, with the jamfox CLI release .jamfox-cli
+# names, which ships the Rust it builds with.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The CLI's releases are private, so they are read with a token of jamfox-read's, an App that
+      # can read jamfox-cli and nothing else here.
+      - id: token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.JAMFOX_READ_APP_ID }}
+          private-key: ${{ secrets.JAMFOX_READ_APP_KEY }}
+          owner: jamfoxhq
+          repositories: jamfox-cli
+      - name: Install the jamfox CLI
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          release=$(cat .jamfox-cli)
+          asset="jamfox-$release-x86_64-unknown-linux-gnu.tar.gz"
+          cd "$RUNNER_TEMP"
+          gh release download "$release" -R jamfoxhq/jamfox-cli -p "$asset" -p "$asset.sha256"
+          sha256sum -c "$asset.sha256"
+          mkdir -p bin && tar -xzf "$asset" -C bin
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The toolchain the CLI fetches the first time it builds, about 1 GB, kept for the CLI that
+      # fetched it.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/jamfox
+          key: jamfox-${{ hashFiles('.jamfox-cli') }}
+      - run: ./ci.sh

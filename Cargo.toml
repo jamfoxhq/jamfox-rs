@@ -1,0 +1,30 @@
+[package]
+name = "jamfox"
+description = "The jamfox SDK: a game's actor written in Rust, built for wasm32-wasip1 and run by the jamfox runtime"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/jamfoxhq/jamfox-rs"
+publish = false
+
+[dependencies]
+# What the SDK stores and sends: a Snapshot actor's state and every value in the store, and every
+# command, message and reason, as MessagePack, structs written as maps so that a field added or
+# removed reads as serde's attributes say rather than by position (src/encoding.rs). rmp names the
+# MessagePack markers its errors say.
+rmp = "0.8.15"
+rmp-serde = "1.3.1"
+serde = { version = "1.0.229", features = ["derive", "std"] }
+# A key its type writes as JSON (`key json`), and a player's profile, which the platform sends as a
+# JSON document.
+serde_json = "1.0.151"
+
+[dev-dependencies]
+# Only to test that bytes a game marks as bytes are written as MessagePack bin, as the README says.
+serde_bytes = "0.11.19"
+
+# A workspace of its own, with its own lock, where its native tests run. The example game is a
+# workspace of its own too.
+[workspace]
+exclude = ["example"]
