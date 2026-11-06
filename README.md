@@ -11,14 +11,22 @@ game until it moves the pin:
 
 ```toml
 [dependencies]
-jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.1.0" }
+jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.2.0" }
 # or rev = "<commit>" in place of the tag
 serde = { version = "1", features = ["derive"] }
 ```
 
+While this repository is private, cargo reads it with your GitHub login: run `gh auth login` and
+`gh auth setup-git` once first.
+
 The SDK is written in edition 2024 and needs Rust 1.98 or later, its `rust-version`. You don't
 install Rust for it: the `jamfox` command builds, serves and tests a game's actors with the Rust it
 ships and pins (`jamfox build`, `jamfox serve`, `jamfox test`).
+
+Build and test with the newest release of the `jamfox` command. A tag of the SDK may ask the runtime
+for something a command older than it lacks; that command then refuses the game's actor, or the
+test's call, naming what it lacks, and a newer one is the fix. While the SDK's version is 0.x, a
+tag that could break a game's actors or its tests raises the minor version.
 
 ## Using it
 

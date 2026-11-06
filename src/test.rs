@@ -6,6 +6,10 @@
 //! Everything here panics on any target but `wasm32-wasip1`, and in a module not run by
 //! `jamfox exec`.
 //!
+//! It is versioned as the rest of the crate is: while the version is 0.x, a release that could
+//! break a game's tests raises the minor version, as one that could break its actors does, and a
+//! game meets the change only when it moves its pin.
+//!
 //! # Actor tests
 //!
 //! A [`World`] plays the game's actors as the servers do, from the modules `jamfox test` builds
