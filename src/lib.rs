@@ -354,6 +354,13 @@ mod sys;
 pub mod test;
 mod timer;
 
+/// What `actor_types!` names in the crate that uses it, and nothing else should: the bound that
+/// keeps [`ActorType`] the macro's to implement.
+#[doc(hidden)]
+pub mod __private {
+    pub trait ActorType {}
+}
+
 use std::cmp::Ordering;
 use std::fmt::Display;
 use std::ops::{Bound, RangeBounds};

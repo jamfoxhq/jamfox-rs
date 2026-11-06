@@ -16,7 +16,20 @@ use crate::key::is_key;
 /// the messages it takes from other actors, and what its keys are and how they are written
 /// ([`key`](crate::key)). Every crate that sends to it, and its own, names the same declaration,
 /// so a sender and its receiver agree on the message by construction.
-pub trait ActorType: 'static {
+///
+/// Only `actor_types!` implements it, so that a method added to it is never a game's to write:
+///
+/// ```compile_fail,E0277
+/// enum Mine {}
+/// impl jamfox::ActorType for Mine {
+///     const NAME: &'static str = "mine";
+///     type Message = jamfox::Nothing;
+///     type Key = String;
+///     fn encode(key: &String) -> Result<String, String> { Ok(key.clone()) }
+///     fn decode(text: &str) -> Option<String> { Some(text.to_owned()) }
+/// }
+/// ```
+pub trait ActorType: crate::__private::ActorType + 'static {
     /// Its name, as `jamfox.toml`'s `[actors.<name>]` has it.
     const NAME: &'static str;
     /// What it takes from other actors: an enum deriving `Serialize` and `Deserialize`, or
@@ -286,6 +299,8 @@ macro_rules! __actor_type {
         $(#[$meta])*
         #[doc = concat!("The actor type `", $name, "`: `", stringify!($rust), "::new(key)` is the stub to one of its actors.")]
         $vis enum $rust {}
+
+        impl $crate::__private::ActorType for $rust {}
 
         impl $crate::ActorType for $rust {
             const NAME: &'static str = $name;

@@ -83,8 +83,16 @@ integer_keys!(
 );
 
 /// How an actor type's keys are written: [`Text`] or [`Json`], as [`actor_types!`](crate::actor_types)
-/// declares.
-pub trait Encoding<K> {
+/// declares. The two are the only ones, so that a method added to it is never a game's to write:
+///
+/// ```compile_fail,E0277
+/// struct Mine;
+/// impl jamfox::key::Encoding<u32> for Mine {
+///     fn encode(_: &u32) -> Result<String, String> { Ok(String::new()) }
+///     fn decode(_: &str) -> Option<u32> { None }
+/// }
+/// ```
+pub trait Encoding<K>: sealed::Encoding {
     /// `key`'s text, or why it cannot be written: serde's reason, for a `json` key whose
     /// `Serialize` fails or whose JSON has a map whose keys are not strings.
     fn encode(key: &K) -> Result<String, String>;
@@ -92,8 +100,16 @@ pub trait Encoding<K> {
     fn decode(text: &str) -> Option<K>;
 }
 
+/// The bound that keeps [`Encoding`] the SDK's: public, as a bound of a public trait must be, in a
+/// module nothing outside the SDK can reach.
+mod sealed {
+    pub trait Encoding {}
+}
+
 /// Keys written as their own text ([`Key`]).
 pub struct Text;
+
+impl sealed::Encoding for Text {}
 
 impl<K: Key> Encoding<K> for Text {
     fn encode(key: &K) -> Result<String, String> {
@@ -107,6 +123,8 @@ impl<K: Key> Encoding<K> for Text {
 
 /// Keys written as base64url, unpadded, of their JSON.
 pub struct Json;
+
+impl sealed::Encoding for Json {}
 
 impl<K: Serialize + DeserializeOwned> Encoding<K> for Json {
     fn encode(key: &K) -> Result<String, String> {
