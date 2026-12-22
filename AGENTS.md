@@ -7,10 +7,14 @@ These rules cover every change to this repository, and everything written about 
 Treat everything in this repository as public: code, comments, documentation, commit messages and
 pull request descriptions may all be read by anyone, with nothing else to go on.
 
+- Write as if this repository knows nothing that is not, or will not be, on
+  [docs.jamfox.com](https://docs.jamfox.com): every statement is one the docs make or one this
+  repository shows.
 - Refer only to what any reader can open: this repository,
   [`jamfoxhq/jamfox-rs`](https://github.com/jamfoxhq/jamfox-rs),
   [`jamfoxhq/jamfox-ts`](https://github.com/jamfoxhq/jamfox-ts),
-  [`jamfoxhq/jamfox-cli`](https://github.com/jamfoxhq/jamfox-cli), and public sources such as
+  [`jamfoxhq/jamfox-cli`](https://github.com/jamfoxhq/jamfox-cli),
+  [`jamfoxhq/starter`](https://github.com/jamfoxhq/starter), the docs, and public sources such as
   published specifications, crates and npm packages.
 - Don't name, link to, quote or describe any other repository, document, issue or pull request,
   whether or not you can see it. This includes issue and pull request numbers from anywhere but this
