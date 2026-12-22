@@ -22,23 +22,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The CLI's releases are private, so they are read with a token of jamfox-read's, an App that
-      # can read jamfox-cli and nothing else here.
-      - id: token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          client-id: ${{ secrets.JAMFOX_READ_APP_ID }}
-          private-key: ${{ secrets.JAMFOX_READ_APP_KEY }}
-          owner: jamfoxhq
-          repositories: jamfox-cli
+      # The release .jamfox-cli names, such as 2026.12.7, from jamfox-cli's releases, checked
+      # against the .sha256 published beside it.
       - name: Install the jamfox CLI
-        env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
         run: |
           release=$(cat .jamfox-cli)
           asset="jamfox-$release-x86_64-unknown-linux-gnu.tar.gz"
+          base="https://github.com/jamfoxhq/jamfox-cli/releases/download/$release"
           cd "$RUNNER_TEMP"
-          gh release download "$release" -R jamfoxhq/jamfox-cli -p "$asset" -p "$asset.sha256"
+          curl -fsSLO --retry 3 "$base/$asset"
+          curl -fsSLO --retry 3 "$base/$asset.sha256"
           sha256sum -c "$asset.sha256"
           mkdir -p bin && tar -xzf "$asset" -C bin
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
