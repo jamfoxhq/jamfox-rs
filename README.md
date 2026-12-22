@@ -16,9 +16,6 @@ jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.2.0" }
 serde = { version = "1", features = ["derive"] }
 ```
 
-While this repository is private, cargo reads it with your GitHub login: run `gh auth login` and
-`gh auth setup-git` once first.
-
 The SDK is written in edition 2024 and needs Rust 1.98 or later, its `rust-version`. You don't
 install Rust for it: the `jamfox` command builds, serves and tests a game's actors with the Rust it
 ships and pins (`jamfox build`, `jamfox serve`, `jamfox test`).
@@ -206,16 +203,14 @@ record is kept of who started it, nothing lists worlds, and a world is kept unti
 deleted.
 
 A world plays the version of the game that was current when it started, for its whole life. A
-deploy reaches the worlds started after it, not those already running. This, and a world's link
-being the only way into it, are the platform as it is today: deploying updates to running worlds,
-and public worlds that strangers can find and join, are planned.
+deploy reaches the worlds started after it, not those already running.
 
 Game code works inside one world. An actor reaches the actors and players of its own world, and a
 page opens actors of its own world; neither can start a world, list worlds or send a player to
 another. A game of many matches makes them as actors of one world, up to the world's limit on
-actors ([*Limits*](#limits)). Finding strangers to play with, by matchmaking or open worlds, is not
-built. `jamfox serve` runs one world, and `jamfox::test::World::new()` makes a fresh one for each
-test.
+actors ([*Limits*](#limits)). Nothing finds strangers to play with: a player reaches a world only
+by its link. `jamfox serve` runs one world, and `jamfox::test::World::new()` makes a fresh one for
+each test.
 
 ## Actor types and keys
 
@@ -288,10 +283,9 @@ the SDK does not know; `Unhandled` may gain variants, so a `match` on it needs a
 message has run.
 
 A refusal, to a page or to another actor, is a message of kind `Refused` carrying the refused
-one's meta and its reason. Today every actor of a world runs the version the world started on, so
-actors of different versions never meet. Deploying updates to running worlds is planned, which
-would let them meet, so a game's own message types are the game's to keep compatible across its
-versions.
+one's meta and its reason. Every actor of a world runs the version the world started on, so today
+actors of different versions never meet. The SDK does not rely on that: a game's own message types
+are the game's to keep compatible across its versions.
 
 ## Ending an actor
 
@@ -310,13 +304,14 @@ and its place in the world, however often its start fails: nothing is deleted. M
 actors still come back `Failed` after the tenth failure, and its start is tried again within a
 minute while anything waits for it.
 
-A page hears only that the stub has ended, with no reason, and nothing hands its player on to
-another actor. So a rematch is played in place: the same actor resets its state and sends the new
-view to the players it has, rather than ending and naming a new actor.
+A page hears that the stub has ended, with Jamfox's sentence "this actor has ended" and never the
+game's own reason, and nothing hands its player on to another actor. So a rematch is played in
+place: the same actor resets its state and sends the new view to the players it has, rather than
+ending and naming a new actor.
 
 A world holds at most 100 actors, or as many as Jamfox has set for its game, one that ended
-counting until it is deleted. A game that needs more asks Jamfox to raise its cap. A game that makes actors for its players, such as a table
-each match, ends each one when it is done with it.
+counting until it is deleted. A game that makes actors for its players, such as a table each match,
+ends each one when it is done with it.
 
 ## Keys nobody should make
 
@@ -490,9 +485,8 @@ The numbers a game designs around:
   `jamfox::PAYLOAD_LIMIT`, 64 KiB, to a player or to an actor, and for a refusal.
 - **Store rows**: a value of at most 4 KiB, under a collection's name and a key of at most 256
   bytes each.
-- **Actors**: a world holds at most 100, or its game's own cap, which one of Jamfox's admins sets
-  when the game's developer asks ([Ending an actor](#ending-an-actor)); one that ended counts until
-  it is deleted.
+- **Actors**: a world holds at most 100, or a cap Jamfox has set for its game
+  ([Ending an actor](#ending-an-actor)); one that ended counts until it is deleted.
 - **Leaving**: a player whose connection ends leaves, `on_disconnect`, five seconds later if it
   has not come back.
 
@@ -553,9 +547,7 @@ game rather than a state it can reach.
 **Don't save a tick's state only every N ticks.** It is tempting to keep what changes every tick in
 memory and write it every N ticks to save writes. But every eviction, deploy, move and failover
 then loses up to N ticks, which players see as the game jumping back. `resume` cannot tell them,
-because it cannot send. The runtime moves actors whenever it chooses, so that loss is not rare. A
-per-game setting that trades a little durability for speed may come later, and that is where this
-trade belongs.
+because it cannot send. The runtime moves actors whenever it chooses, so that loss is not rare.
 
 **Test with evictions.** In an actor test, `actor.evict()` between steps makes the next event start
 a new instance from what was saved. A row the game forgot to write then shows up as a test failure,
@@ -710,10 +702,10 @@ struct with the tag added, so its kind is `Seat`, the inner struct's name. This 
 game sends: a `Command` or a `Message` the SDK reads must be a plain enum, and one with
 `#[serde(tag)]` fails the start.
 
-**Before a deploy.** Today a world plays the version it started with for good, so a deploy reaches
-only worlds started after it, which begin with nothing stored. Updates to running worlds are planned
-([*Worlds*](#worlds)), and with them a world's saved state and rows, and its open pages, will meet
-the code of a later version. Habits that hold up then:
+**Before a deploy.** A world plays the version it started with for good, so a deploy reaches only
+worlds started after it, which begin with nothing stored ([*Worlds*](#worlds)). The SDK does not
+rely on that, and a game need not either. Habits that keep what a game has saved, sent and served
+readable by a later version of its code:
 
 - Never rename a variant or a field that a saved state, a row, a command or a page reads: a kind is
   a variant's name, and a struct is a map keyed by its fields' names. Keep the old name on the wire
