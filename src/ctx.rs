@@ -10,8 +10,8 @@ use std::time::SystemTime;
 use serde::Serialize;
 
 use crate::frame::{
-    self, ACTOR_SERVICE, Address, CANCEL, Channel, END, META_LIMIT, Out, Payload, REFUSED, Reader,
-    SET, Start, TIMERS,
+    self, ACTOR_SERVICE, ANSWER, ANSWER_LIMIT, Address, CANCEL, Channel, END, FAILED, META_LIMIT,
+    Out, Payload, REFUSED, Reader, SET, Start, TIMERS,
 };
 use crate::persistence::Keep;
 use crate::sys::{self, Refused};
@@ -276,27 +276,57 @@ impl<P> Ctx<P> {
         self.players.remove(player);
     }
 
-    /// Refuses `player`'s command of `kind` whose meta was `meta`, for `reason`, encoded: a message
-    /// of its own, numbered as any other, whose meta is the command's, so that the player's client
-    /// can tell which of its commands it refuses, and whose payload is
-    /// [`refusal`](crate::command::refusal)'s.
-    pub(crate) fn refuse(&mut self, player: &PlayerId, kind: &str, meta: &[u8], reason: &[u8]) {
-        self.channel.push(&Out {
-            to: &[Address::player(player)],
-            kind: REFUSED,
-            meta,
-            payload: &crate::command::refusal(kind, reason),
-        });
+    /// Refuses the frame being handled, a player's command or another actor's message, for
+    /// `reason`, encoded: the game's own code said no. The runtime keeps the reason with the
+    /// command, answers the page's `send` with it, or tells the sending actor, and answers the
+    /// same command sent again with it too.
+    ///
+    /// A reason past the 4 KiB the runtime keeps would fault the quantum, so it is replaced by a
+    /// sentence of the SDK's saying so, and a line on stderr says what the reason was. A refusal
+    /// has no caller to hand an error to: it is the handler's return value, and the command is
+    /// refused either way.
+    pub(crate) fn refuse(&mut self, reason: &[u8]) {
+        if reason.len() <= ANSWER_LIMIT {
+            return self.answer(REFUSED, reason);
+        }
+        eprintln!(
+            "jamfox: a reason this was refused for is {} bytes, more than the {ANSWER_LIMIT} \
+             (4 KiB) a refusal may carry, so it is refused with a sentence saying so in its place; \
+             refuse with a shorter reason",
+            reason.len()
+        );
+        let sentence = format!(
+            "the reason this was refused for was {} bytes, too big to send",
+            reason.len()
+        );
+        self.answer(REFUSED, &encoding::sentence(&sentence));
     }
 
-    /// Refuses the message of `kind` whose meta was `meta` that the actor `from` sent, for
-    /// `reason`, as a player's command is refused.
-    pub(crate) fn refuse_message(&mut self, from: &Stub, kind: &str, meta: &[u8], reason: &[u8]) {
+    /// Answers the frame being handled as one that did not run, `sentence` saying why, for a person
+    /// to read: what the SDK says of a command it could not read, or of one that reached an actor
+    /// that has ended. Its page's `send` fails with the sentence, and a sending actor hears it in
+    /// `on_unhandled`. A sentence past what an answer may carry is cut short there.
+    pub(crate) fn fail(&mut self, sentence: &str) {
+        let mut end = sentence.len().min(ANSWER_LIMIT);
+        while !sentence.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.answer(FAILED, &sentence.as_bytes()[..end]);
+    }
+
+    /// An `Answer` to `jamfox/actor` for the frame being handled, named by its place in the batch:
+    /// with no meta, which the runtime does not read.
+    fn answer(&mut self, outcome: &str, bytes: &[u8]) {
+        let payload = Payload::default()
+            .u64(self.channel.frame().into())
+            .text(outcome)
+            .bytes(bytes)
+            .into_bytes();
         self.channel.push(&Out {
-            to: &[Address::actor(&from.name())],
-            kind: REFUSED,
-            meta,
-            payload: &crate::command::refusal(kind, reason),
+            to: &[Address::jamfox(ACTOR_SERVICE)],
+            kind: ANSWER,
+            meta: &[],
+            payload: &payload,
         });
     }
 }
@@ -437,8 +467,9 @@ impl Ctx {
     ///
     /// It is kept with the commit that sends it, and goes from there at least once, after a
     /// restart included, and runs once at the receiver however often it arrives. Messages to one
-    /// actor arrive in the order they were sent. If it never runs, refused by the receiver or
-    /// never deliverable, the actor hears of it in [`on_unhandled`](crate::Actor::on_unhandled).
+    /// actor arrive in the order they were sent. If it never runs, refused by the receiver, not run
+    /// by its SDK, or never deliverable, the actor hears of it in
+    /// [`on_unhandled`](crate::Actor::on_unhandled).
     /// It is bounded as a command is: a kind of at most 256 bytes and a payload of at most 64 KiB,
     /// and a larger one is not sent, and returns [`Misuse`], as does a message
     /// [`send`](Ctx::send) cannot write, as it says.
@@ -467,8 +498,8 @@ impl Ctx {
     }
 
     /// [`send_to`](Ctx::send_to), with `meta`, bytes of the sender's own that come back with the
-    /// message to [`on_unhandled`](crate::Actor::on_unhandled) if it does not run, as a page's
-    /// command's meta comes back with its refusal: so that the sender can tell which it was.
+    /// message to [`on_unhandled`](crate::Actor::on_unhandled) if it does not run: so that the
+    /// sender, which keeps nothing of what it sent, can tell which it was.
     ///
     /// `meta` may be 256 bytes, a message's meta as the platform carries it, and a longer one is
     /// not sent, and returns [`Misuse`].
@@ -779,9 +810,12 @@ impl<'a, A: Actor> Pending<'a, A> {
         self.ctx
     }
 
-    /// Refuses the command. `reason` reaches the player's client as a value: a string is a
-    /// sentence, and a struct or an enum is structured. serde decides the shape: a unit struct or
-    /// `()` is nil, a unit variant a string, a newtype its inner value.
+    /// Refuses the command. `reason` is the command's answer: the page's `send` fails with it, as a
+    /// value, and a command sent again, after a reconnection say, is answered with it too. A string
+    /// is a sentence, and a struct or an enum is structured. serde decides the shape: a unit struct
+    /// or `()` is nil, a unit variant a string, a newtype its inner value. For another actor's
+    /// message, the sender hears it in [`on_unhandled`](Actor::on_unhandled) as
+    /// [`Unhandled::Refused`](crate::Unhandled::Refused).
     ///
     /// Once [`accept`](Pending::accept) has taken the command, it can no longer be refused:
     ///
@@ -810,10 +844,9 @@ impl<'a, A: Actor> Pending<'a, A> {
     /// }
     /// ```
     ///
-    /// A refusal is a message, bounded as one is: once the handler returns, one whose kind and
-    /// reason together are larger than [`PAYLOAD_LIMIT`](crate::PAYLOAD_LIMIT) is sent with a
-    /// sentence of the SDK's saying so in place of its reason, and so is one whose reason cannot be
-    /// written; a line on stderr says what went wrong. The command is refused either way, and a
+    /// A reason is at most 4 KiB, as the runtime keeps it with the command: once the handler
+    /// returns, one larger is sent as a sentence of the SDK's saying so, and so is one that cannot
+    /// be written; a line on stderr says what went wrong. The command is refused either way, and a
     /// refusal, which is the handler's answer, has no caller to hand an error to.
     pub fn refuse(self, reason: impl Serialize) -> Refusal {
         match encoding::to_bytes(&reason) {
@@ -1063,59 +1096,47 @@ mod tests {
         assert!(ctx.written().is_empty());
     }
 
-    /// A refusal is bounded as a message is: its whole payload, the kind and the reason each with
-    /// its length, may be 64 KiB and no more. One of exactly that is sent with its own reason, not
-    /// the sentence that replaces one a byte bigger.
+    /// A refusal is the frame's answer, which names the frame by its place in the batch and
+    /// carries the reason as it is, up to the 4 KiB the runtime keeps of one.
     #[test]
-    fn a_refusal_as_large_as_a_message_may_be_is_sent() {
-        let player = PlayerId::new("bob".to_owned()).unwrap();
-        let wrapper = 4 + "Seat".len() + 4;
-        let reason = vec![0xc0; crate::PAYLOAD_LIMIT - wrapper];
-        let wrapped = crate::command::refusal("Seat", &reason);
-        assert_eq!(wrapped.len(), crate::PAYLOAD_LIMIT);
-
+    fn a_reason_as_large_as_an_answer_may_carry_is_sent_as_it_is() {
+        let reason = vec![0xc0; ANSWER_LIMIT];
         let mut ctx: Ctx = Ctx::unattached();
-        ctx.refuse(&player, "Seat", &[], &reason);
-        let sent = Out {
-            to: &[Address::player("bob")],
-            kind: REFUSED,
-            meta: &[],
-            payload: &wrapped,
-        };
-        assert_eq!(ctx.written(), sent.encode());
+        ctx.dispatching(3);
+        ctx.refuse(&reason);
+        assert_eq!(ctx.written(), frame::answer(3, REFUSED, &reason));
     }
 
-    /// A refusal one byte too big to send is sent, with a sentence saying so in place of its
-    /// reason, to a player and to an actor alike, rather than crashing the handler, which has no
-    /// caller to hand an error to.
+    /// A reason one byte past what an answer may carry is sent as a sentence saying so, rather
+    /// than faulting the quantum, or crashing the handler, which has no caller to hand an error
+    /// to.
     #[test]
-    fn a_refusal_larger_than_a_message_may_carry_is_sent_with_a_sentence_in_its_place() {
-        let player = PlayerId::new("bob".to_owned()).unwrap();
-        let wrapper = 4 + "Seat".len() + 4;
-        let reason = vec![0xc0; crate::PAYLOAD_LIMIT - wrapper + 1];
+    fn a_reason_larger_than_an_answer_may_carry_is_replaced_by_a_sentence() {
+        let reason = vec![0xc0; ANSWER_LIMIT + 1];
+        let mut ctx: Ctx = Ctx::unattached();
+        ctx.refuse(&reason);
         let sentence =
-            encoding::sentence("the reason this was refused for was 65525 bytes, too big to send");
-        let replaced = crate::command::refusal("Seat", &sentence);
+            encoding::sentence("the reason this was refused for was 4097 bytes, too big to send");
+        assert_eq!(ctx.written(), frame::answer(0, REFUSED, &sentence));
+    }
 
+    /// The SDK's own sentence for a frame that did not run is cut short at what an answer may
+    /// carry, and never inside a character.
+    #[test]
+    fn a_failure_is_its_sentence_cut_short_at_what_an_answer_may_carry() {
         let mut ctx: Ctx = Ctx::unattached();
-        ctx.refuse(&player, "Seat", &[7], &reason);
-        let to_player = Out {
-            to: &[Address::player("bob")],
-            kind: REFUSED,
-            meta: &[7],
-            payload: &replaced,
-        };
-        assert_eq!(ctx.written(), to_player.encode());
+        ctx.fail("this actor has ended");
+        assert_eq!(
+            ctx.written(),
+            frame::answer(0, FAILED, b"this actor has ended")
+        );
 
+        // A three-byte character straddles the limit, so the sentence ends before it.
+        let long = format!("{}\u{2026}", "x".repeat(ANSWER_LIMIT - 1));
         let mut ctx: Ctx = Ctx::unattached();
-        ctx.refuse_message(&Table::new("7").unwrap().untyped(), "Seat", &[7], &reason);
-        let to_actor = Out {
-            to: &[Address::actor("table.7")],
-            kind: REFUSED,
-            meta: &[7],
-            payload: &replaced,
-        };
-        assert_eq!(ctx.written(), to_actor.encode());
+        ctx.fail(&long);
+        let cut = "x".repeat(ANSWER_LIMIT - 1);
+        assert_eq!(ctx.written(), frame::answer(0, FAILED, cut.as_bytes()));
     }
 
     #[test]

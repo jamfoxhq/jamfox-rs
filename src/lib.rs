@@ -141,8 +141,8 @@
 //! The runtime hands an actor events in batches: a player connecting or leaving, a command, a timer
 //! coming due, the platform's reply to something the actor asked it. The SDK calls the handler for
 //! each, in order. A batch is one quantum, and a quantum commits as a whole when its last handler
-//! returns: the store's writes, the timers set and cancelled, the messages, refusals among them,
-//! and what it asked the platform. A crash commits none of it. A crash is a panic, a trap, a
+//! returns: the store's writes, the timers set and cancelled, the messages, what came of each
+//! command it handled, and what it asked the platform. A crash commits none of it. A crash is a panic, a trap, a
 //! quantum that uses up its fuel or sends more than one quantum may hold, a call the runtime
 //! refuses, such as a sleep, or a fault jamfox does not classify.
 //!
@@ -225,15 +225,20 @@
 //! What players may send is the actor type's [`Actor::Command`], an enum, and each command reaches
 //! [`Actor::on_command`] as a [`Pending`]: the state and its [`Ctx`], read-only. The handler either
 //! accepts the command, which gives it the state and the `Ctx` to change, or refuses it with a
-//! reason, which reaches the player's client. Nothing before `accept()` can change the state, so a
-//! refused command has changed nothing, and nothing after it can refuse. The SDK refuses on its own
-//! a command that names no variant, or whose payload does not decode, with a sentence saying why.
+//! reason. Nothing before `accept()` can change the state, so a refused command has changed
+//! nothing, and nothing after it can refuse.
 //!
-//! A refusal reaches the player as a message of kind `Refused`, numbered like any other, whose
-//! payload is the refused kind and the reason and whose meta is the command's own: bytes the player's client
-//! sent with the command, which the SDK carries back untouched so that the client can tell which
-//! of its commands was refused. A client tells a refusal by its kind, so an actor sends no message
-//! of its own named `Refused`: the sends return [`Misuse::RefusedKind`] for one.
+//! What came of a command is its answer, which the SDK tells the runtime in the commit that handled
+//! it, and the runtime keeps with the command: the page's `send` resolves when the actor took it,
+//! and fails with the reason when the game refused it. A command the page sends again, after a
+//! reconnection or a move, is answered the same, reason and all. A refusal is the game's alone: a
+//! command the SDK cannot read, one that names no variant or whose payload does not decode, never
+//! reaches `on_command`, and is answered as one that did not run, with a sentence saying why,
+//! which the page's `send` fails with; so is every command queued for an actor that has ended.
+//! Either way the rest of the batch runs on. Another actor's message is answered the same, and its
+//! sender hears of a refusal or a failure in [`Actor::on_unhandled`]. An actor built with this SDK
+//! needs a runtime that takes these answers: on an older `jamfox` command it crashes at the first
+//! one, saying to update it.
 //!
 //! # Too big to store or send
 //!
@@ -242,8 +247,8 @@
 //! [`Ctx::send_to`] and [`Ctx::send_to_with`]) return [`Misuse`], and the game decides what to do
 //! instead. What is small by construction may `expect` it; what grows, such as a list of players,
 //! is kept as rows of its own and sent in parts. A refusal is the handler's answer and has no
-//! caller to hand an error to, so a reason that would make it too big, or that cannot be written,
-//! is sent as a sentence of the SDK's saying so, with a line on stderr.
+//! caller to hand an error to, so a reason past 4 KiB, the most the runtime keeps of one, or one
+//! that cannot be written, is sent as a sentence of the SDK's saying so, with a line on stderr.
 //!
 //! # Names on the wire
 //!
@@ -427,8 +432,9 @@ pub fn random(bytes: &mut [u8]) {
 /// # }
 /// ```
 ///
-/// The actor ends in its first quantum and refuses whatever was queued for it with the reason;
-/// nothing new reaches it once it has ended. What `start` did before it declined does not happen:
+/// The actor ends in its first quantum, and whatever command or message was queued for it does not
+/// run, answered with a sentence that says the actor has ended, and the reason; nothing new reaches
+/// it once it has ended. What `start` did before it declined does not happen:
 /// a timer it set never stands. A write it made to the [`Store`] reached the runtime as it was
 /// made, so it commits with the end, but no handler of the actor ever reads it, and it goes when
 /// the ended actor is deleted, with the rest of its store. It is what the SDK does with a key
@@ -547,8 +553,9 @@ pub trait Actor: Sized + 'static {
     /// variant has no field for is ignored, at any depth. A missing member is refused unless its
     /// field is an `Option` or has `#[serde(default)]`.
     ///
-    /// The SDK refuses a command whose kind names no variant, saying which kinds the actor takes,
-    /// and one whose payload does not decode, with serde's reason. The type is checked at every
+    /// A command whose kind names no variant, or whose payload does not decode, does not run: the
+    /// SDK answers it as one it could not read, saying which kinds the actor takes, or serde's
+    /// reason, and the page's `send` fails with that sentence. The type is checked at every
     /// start: anything but a plain enum in serde's default representation, such as one with
     /// `#[serde(tag)]`, fails the start with advice.
     type Command: DeserializeOwned;
@@ -559,9 +566,8 @@ pub trait Actor: Sized + 'static {
     /// command is, or [`Nothing`] for an actor that takes none.
     ///
     /// The message is a type of its own so that a page cannot send it: what a page sends is a
-    /// [`Command`](Actor::Command), and a variant only the message has is refused from a page as
-    /// no command at all. It may not have a variant named `Refused`, the kind a refusal comes back
-    /// as, and is checked at every start as `Command` is.
+    /// [`Command`](Actor::Command), and a variant only the message has is no command a page can
+    /// send. It is checked at every start as `Command` is.
     type Type: ActorType;
 
     /// What the SDK keeps of the state across instances: [`Snapshot`], the whole state, saved at
@@ -615,8 +621,8 @@ pub trait Actor: Sized + 'static {
     /// An actor's first start finds nobody connected, because every connect is still queued
     /// behind it, so `setup.players()` is empty there. An `Err` fails the start: the SDK writes
     /// `jamfox: start failed: {err}` to stderr and traps, and nothing commits. An `Err` that is a
-    /// [`Decline`] instead ends the actor at once, refusing whatever was queued for it with the
-    /// reason: for a key that names no actor the game has, such as a region off the map. A
+    /// [`Decline`] instead ends the actor at once, and whatever was queued for it does not run,
+    /// answered with the reason: for a key that names no actor the game has, such as a region off the map. A
     /// [`Manual`] actor that declines on a later instance ends there, its state with it.
     fn start(setup: &mut Setup, key: <Self::Type as ActorType>::Key) -> Result<Self, Error>;
 
@@ -635,8 +641,8 @@ pub trait Actor: Sized + 'static {
     /// A command from `player`, decoded.
     ///
     /// `state` is read-only until `state.accept()`, which gives `&mut Self` and `&mut Ctx` to
-    /// change. `state.refuse(reason)` refuses the command instead, and `reason` reaches the
-    /// player's client. Return `Err(state.refuse(..))` to refuse and `Ok(())` otherwise;
+    /// change. `state.refuse(reason)` refuses the command instead, and the page's `send` fails with
+    /// `reason`. Return `Err(state.refuse(..))` to refuse and `Ok(())` otherwise;
     /// `Ok(())` without accepting changes nothing and tells nobody. [`Pending::check`] refuses with
     /// an `Err`'s reason, for `?`.
     ///
@@ -653,8 +659,9 @@ pub trait Actor: Sized + 'static {
     ///
     /// It is taken as a command is: `state` is read-only until `state.accept()`, and
     /// `state.refuse(reason)` refuses the message instead, which the sender hears of in its
-    /// [`on_unhandled`](Actor::on_unhandled). The SDK refuses a message that does not decode, with
-    /// serde's reason, as it refuses a command. It runs once however often the message arrives,
+    /// [`on_unhandled`](Actor::on_unhandled). A message that does not decode does not run, and its
+    /// sender hears the SDK's sentence saying why, as a page does of a command. It runs once
+    /// however often the message arrives,
     /// and messages from one actor run in the order it sent them. By default every message is
     /// refused.
     fn on_message(
@@ -667,9 +674,9 @@ pub trait Actor: Sized + 'static {
 
     /// A message this actor sent the actor `to` with [`Ctx::send_to`](crate::Ctx::send_to) did not
     /// run: `kind` is its kind, `meta` what it was sent with, empty unless it was sent with
-    /// [`Ctx::send_to_with`](crate::Ctx::send_to_with), and `why` whether `to` refused it or it
-    /// could never be delivered. It runs once for each such message, as a command does. By
-    /// default it writes a line to stderr.
+    /// [`Ctx::send_to_with`](crate::Ctx::send_to_with), and `why` whether `to` refused it, did not
+    /// run it, or it could never be delivered. It runs once for each such message, as a command
+    /// does. By default it writes a line to stderr.
     fn on_unhandled(&mut self, ctx: &mut Ctx, to: Stub, kind: &str, meta: &[u8], why: Unhandled) {
         eprintln!("jamfox: a {kind} sent to {to} did not run: {why}");
     }

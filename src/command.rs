@@ -7,9 +7,7 @@
 
 use std::fmt;
 
-use crate::PAYLOAD_LIMIT;
 use crate::encoding::{self, Reader};
-use crate::frame::{Payload, Reader as Fields};
 use serde::de::value::{MapDeserializer, StrDeserializer};
 use serde::de::{
     self, DeserializeOwned, DeserializeSeed, Deserializer, EnumAccess, IgnoredAny,
@@ -36,9 +34,9 @@ pub(crate) fn shape<C: DeserializeOwned>() -> Result<&'static [&'static str], St
 }
 
 /// Reads a command whose message said `kind` and `payload`, or says why it cannot, in the sentence
-/// its player is refused with.
+/// its sender's `send` fails with.
 ///
-/// The kind is checked first: one that names no variant is refused naming the ones there are. An
+/// The kind is checked first: one that names no variant is turned away naming the ones there are. An
 /// empty payload reads as nil. A unit variant takes nil or any map, whose entries it ignores; a
 /// struct variant reads nil as an empty map; a newtype or a tuple variant reads its content as
 /// serde does. A member the variant has no field for is ignored, at any depth, as serde ignores it.
@@ -268,72 +266,12 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for StructContent<V> {
     }
 }
 
-/// The payload of a `Refused`, to a page or to another actor alike: `text(kind) bytes(reason)`, in
-/// the encodings the ABI's own messages use, as the `jamfox:v0` contract has every SDK write it, naming
-/// the kind of the command or message it refuses, and its reason in the SDK's encoding. The receiver
-/// tells which of its own it was by the meta a refusal carries back; the kind is here so that an
-/// actor, which keeps nothing of what it sent, can say what was refused, and a page's client hands
-/// only the reason on. The wrapper is the ABI's, not the SDK's, so that an SDK of another encoding
-/// writes and reads it the same way.
-///
-/// A payload larger than [`PAYLOAD_LIMIT`] would be dropped by the server after the commit, and the
-/// sender would hear nothing at all, so its reason is replaced by a sentence of the SDK's saying
-/// so, and a line on stderr says what the reason was. A refusal has no caller to hand an error to:
-/// it is the handler's return value, and the command is refused either way.
-pub(crate) fn refusal(kind: &str, reason: &[u8]) -> Vec<u8> {
-    let payload = wrapped(kind, reason);
-    if payload.len() <= PAYLOAD_LIMIT {
-        return payload;
-    }
-    eprintln!(
-        "jamfox: the refusal of a {kind} is {} bytes, more than the {PAYLOAD_LIMIT} (64 KiB) a \
-         message may carry, so it is sent with a sentence saying so in place of its reason; refuse \
-         with a shorter reason",
-        payload.len()
-    );
-    let sentence = format!(
-        "the reason this was refused for was {} bytes, too big to send",
-        reason.len()
-    );
-    // Within the limit for any kind a sender's SDK writes, which is at most KIND_LIMIT bytes.
-    wrapped(kind, &encoding::sentence(&sentence))
-}
-
-fn wrapped(kind: &str, reason: &[u8]) -> Vec<u8> {
-    Payload::default().text(kind).bytes(reason).into_bytes()
-}
-
-/// A `Refused`'s payload read back: the kind it refuses and its reason, in the encoding of the SDK
-/// that refused, or `None` for a payload that is no refusal, which no SDK writes. Bytes after the
-/// reason are passed over, as a field a later SDK appends would be.
-pub(crate) fn refused(payload: &[u8]) -> Option<(String, Vec<u8>)> {
-    let mut fields = Fields::new(payload);
-    let kind = fields.text("kind").ok()?;
-    let reason = fields.bytes("reason").ok()?;
-    Some((kind.to_owned(), reason.to_vec()))
-}
-
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
     use super::*;
-
-    /// A refusal is the kind and the reason in the ABI's encodings, and reads back as them; a field
-    /// a later SDK appends is passed over; and a payload that is no refusal reads as none.
-    #[test]
-    fn a_refusal_reads_back_as_its_kind_and_its_reason() {
-        let reason = encoding::sentence("full");
-        let written = refusal("Seat", &reason);
-        // text(kind): length 4, "Seat"; bytes(reason): length 5, the string "full"
-        assert_eq!(written, b"\x04\0\0\0Seat\x05\0\0\0\xa4full");
-        assert_eq!(refused(&written), Some(("Seat".to_owned(), reason.clone())));
-        let appended = [&written[..], b"\x01\0\0\0x"].concat();
-        assert_eq!(refused(&appended), Some(("Seat".to_owned(), reason)));
-        assert_eq!(refused(b"\xa4full"), None);
-        assert_eq!(refused(b""), None);
-    }
 
     #[derive(Debug, PartialEq, Deserialize)]
     enum Command {

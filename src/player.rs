@@ -29,8 +29,8 @@ pub struct PlayerId(String);
 /// The longest id, in bytes, a `PlayerId` is: the runtime's `PLAYER_ID_LIMIT`, which it refuses a
 /// connect past, and no longer than a request's meta may be (`META_LIMIT`), where a profile lookup
 /// carries the id, a longer meta faulting the outbox and crashing the quantum that asked. So an id
-/// a player wrote into a command, which a game may well ask the platform about, is refused with
-/// the command instead, and an id read off the wire that is longer is one the runtime cannot have
+/// a player wrote into a command, which a game may well ask the platform about, fails to decode
+/// with the command instead, which then does not run, and an id read off the wire that is longer is one the runtime cannot have
 /// written. It is a quarter of the store's 256 bytes for a key, so a key that joins an id to a
 /// prefix, such as `season.<player>`, always fits. The platform's own ids, 26-character ULIDs, are
 /// shorter; the bound is the runtime's, not the platform's rule for ids.
