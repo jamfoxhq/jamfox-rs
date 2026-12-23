@@ -72,10 +72,13 @@ fn main() {
 What it sent before ending is still delivered. A page's stub to it closes for good, saying
 `this actor has ended`; in a test, the player's next `send` returns `Err(Undelivered::Ended)`. It
 is deleted once everything it sent has been answered, and after that anything that reaches its key
-makes a fresh actor, whose `start` finds an empty store. A page that held a stub to the actor when
-it ended cannot open its key again while that page stays loaded: each later open ends at once,
-saying the same. Other pages reach the fresh actor. In a test, the fresh actor can take a moment of
-the test's clock to appear ([Testing: Undelivered](/testing/#undelivered)).
+makes a fresh actor, whose `start` finds an empty store. A page whose stub ended with it may open
+the key again, and so may any other page: the open is taken at once, and the fresh actor hears the
+player arrive once the ended one has been deleted
+([Actors and worlds](https://docs.jamfox.com/concepts/actors-and-worlds/#how-an-actor-ends)). The
+page's commands that were still waiting on the ended stub failed with it, with its sentence, and
+are never sent to the fresh actor. In a test, the fresh actor can take a moment of the test's clock
+to appear ([Testing: Undelivered](/testing/#undelivered)).
 
 `end` is on `Setup` too: a `start` or `resume` that calls it ends the actor in its start's commit.
 
@@ -83,8 +86,9 @@ A timer's handler that has called `end` and returns `Next::Again` is not called 
 writes a line to stderr saying so.
 
 A page is never told the game's own reason for an end, and nothing hands its player on to another
-actor. So a rematch is played in place: the same actor resets its state and sends the new view to
-the players it has.
+actor: the page opens whatever comes next itself. So a game that plays again can reset the same
+actor and send the new view to the players it has, open a new actor under a new key, or have each
+page open the same key again once its stub has ended.
 
 ## Declining a key
 
