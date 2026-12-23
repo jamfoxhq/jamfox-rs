@@ -285,9 +285,9 @@ serializes as its address, so an actor can keep stubs in its state.
 A message that does not run comes back to its sender's `on_unhandled`, with its kind, its meta and
 why: `Refused` with the receiver's reason, which `reason.read::<T>()` reads as the type the receiver
 refused with, `NotRun` with the receiver's sentence for one its SDK could not read or that reached
-it after it ended, `TooManyActors` for an actor never made because its world
-holds as many as it may, 100, `NoSuchActor` for a type the game lacks, `TooBig` past a command's bounds, `Failed` when the receiver crashed on it alone or failed
-to start ten times in a row, or `Undelivered` with the runtime's word for a reason this build of
+it after it ended, or the runtime's for a receiver with saved state that keeps failing to start, `TooManyActors` for an actor never made because its world
+holds as many as it may, 100, `NoSuchActor` for a type the game lacks, `TooBig` past a command's bounds, `Failed` when the receiver crashed on it alone or, holding no saved state,
+failed to start ten times in a row, or `Undelivered` with the runtime's word for a reason this build of
 the SDK does not know; `Unhandled` may gain variants, so a `match` on it needs an arm for the rest. The sender is not told when a
 message has run.
 

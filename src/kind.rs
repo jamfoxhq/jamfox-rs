@@ -26,10 +26,9 @@ use serde::ser::{
 pub const KIND_LIMIT: usize = 256;
 
 /// The largest payload, in bytes, a message to a player or to another actor may carry, 64 KiB: its
-/// MessagePack, as the send functions write it, and a refusal's kind and reason. The send
-/// functions return [`Misuse`] past it, sending nothing, so a game with more to say sends it in
-/// parts, each within this; a refusal whose reason would take it past is sent with a sentence
-/// saying so in place of the reason.
+/// MessagePack, as the send functions write it. The send functions return [`Misuse`] past it,
+/// sending nothing, so a game with more to say sends it in parts, each within this. A refusal is
+/// no message, and its reason has a bound of its own, 4 KiB.
 // The residents' `PAYLOAD_LIMIT`, as `KIND_LIMIT` is theirs, and the JS client's.
 pub const PAYLOAD_LIMIT: usize = 64 * 1024;
 

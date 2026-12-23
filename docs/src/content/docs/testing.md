@@ -163,7 +163,7 @@ hears it:
 | Variant         | When                                                                                  |
 | --------------- | ------------------------------------------------------------------------------------- |
 | `Ended`         | the actor has ended, which closed the player's stub to it for good                    |
-| `NotRun(String)` | the actor did not run it, and its SDK said why in this sentence: the game could not read it, or the actor had ended before it was handled |
+| `NotRun(String)` | the actor did not run it, and its SDK said why in this sentence: the game could not read it, or the actor had ended before it was handled. In production the runtime also answers so for an actor with saved state that has failed to start many times in a row, which a test world answers `Broken` |
 | `Failed`        | the command's quantum crashed with it alone, so it was dropped; only inside `allow_crashes` |
 | `Broken`        | the actor cannot run: its start failed                                                |
 | `Busy`          | the actor's queue is full                                                             |

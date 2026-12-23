@@ -172,15 +172,15 @@ has run.
 | Variant               | When                                                                                          |
 | --------------------- | --------------------------------------------------------------------------------------------- |
 | `Refused(Reason)`     | the receiver's `on_message` refused it, with this reason                                     |
-| `NotRun(String)`      | the receiver's SDK did not run it, saying why: it could not read it, or the receiver had ended before it was handled |
+| `NotRun(String)`      | the receiver did not run it, saying why: its SDK could not read it, or the receiver had ended before it was handled; or the runtime says `the game cannot run just now, so this command did not run`, for a receiver with saved state that has failed to start many times in a row |
 | `NoSuchActor`         | the game has no actor type of that name                                                        |
 | `TooManyActors`       | the receiver did not exist, and the world already holds as many actors as it may              |
 | `TooBig`              | it was over a message's limits; `send_to` refuses those first, so this comes only from a platform whose limits are lower |
-| `Failed`              | the receiver crashed on it alone, or failed to start ten times in a row                       |
+| `Failed`              | the receiver crashed on it alone, or, holding no saved state, failed to start ten times in a row, and was deleted |
 | `Undelivered(String)` | a reason a newer runtime gives that this build does not know, in the runtime's word for it    |
 
-A receiver that cannot start is tried again with growing waits, so `Failed` for that reason comes
-some four minutes after the message was sent: in a test, its sender hears of it only once the
+A receiver that cannot start is tried again with growing waits, so `Failed` or `NotRun` for that
+reason comes some four minutes after the message was sent: in a test, its sender hears of it only once the
 clock has moved that far, inside `allow_crashes`, since each failed start is a crash.
 
 `Unhandled` is `#[non_exhaustive]`, so a `match` on it needs an arm for the rest. The guide's table
