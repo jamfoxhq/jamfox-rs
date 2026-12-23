@@ -307,9 +307,10 @@ actors still come back `Failed` after the tenth failure, and its start is tried 
 minute while anything waits for it.
 
 A page hears that the stub has ended, with Jamfox's sentence "this actor has ended" and never the
-game's own reason, and nothing hands its player on to another actor. So a rematch is played in
-place: the same actor resets its state and sends the new view to the players it has, rather than
-ending and naming a new actor.
+game's own reason, and nothing hands its player on to another actor. The page may open the same
+key again, which reaches the fresh actor once the ended one is deleted. So a game that plays again
+can reset the same actor and send the new view to the players it has, open a new actor under a new
+key, or have each page open the same key again once its stub has ended.
 
 A world holds at most 100 actors, or as many as Jamfox has set for its game, one that ended
 counting until it is deleted. A game that makes actors for its players, such as a table each match,
