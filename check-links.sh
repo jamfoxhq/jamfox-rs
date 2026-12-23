@@ -1,14 +1,16 @@
 #!/bin/sh
 # Checks that this SDK's documentation and comments point only at what a reader of the SDK can
 # open: a relative link resolves to a file inside the SDK's own directory, a URL into jamfoxhq's
-# repositories names one of the SDKs' own, and no line cites an issue by a bare `#123`, which
-# would name an issue of whichever repository it is read in. Run from anywhere; exits 1 naming
-# every line that fails.
+# repositories names one of those AGENTS.md lists, and no line cites an issue by a bare `#123`,
+# which would name an issue of whichever repository it is read in. Run from anywhere; exits 1
+# naming every line that fails.
 set -eu
 cd "$(dirname "$0")"
 root=$(pwd -P)
 failed=0
 
+# Passing over example/.jamfox, where `jamfox build` and `jamfox test` write the example's builds,
+# with copies of its pages' scripts.
 files=$(find . \( -name node_modules -o -name target -o -name .jamfox -o -name .git \) -prune -o \
   -type f \( -name '*.md' -o -name '*.rs' -o -name '*.js' -o -name '*.ts' -o -name '*.toml' \) -print)
 
@@ -40,9 +42,12 @@ for file in $files; do
     failed=1
   fi
 
-  if grep -nE 'github\.com/jamfoxhq/jamfox([^-a-z]|$)' "$file" >/dev/null; then
-    grep -nE 'github\.com/jamfoxhq/jamfox([^-a-z]|$)' "$file" | while IFS= read -r hit; do
-      printf '%s:%s names jamfoxhq/jamfox, which a reader of the SDK cannot open\n' "$file" "${hit%%:*}" >&2
+  # Every jamfoxhq repository a URL names, less those a reader can open.
+  unknown=$(grep -noE 'github\.com/jamfoxhq/[A-Za-z0-9._-]+' "$file" |
+    grep -vE ':github\.com/jamfoxhq/(jamfox-rs|jamfox-ts|jamfox-cli|starter)(\.git)?$' || true)
+  if [ -n "$unknown" ]; then
+    printf '%s\n' "$unknown" | while IFS= read -r hit; do
+      printf '%s:%s names %s, which is none of the repositories AGENTS.md lists\n' "$file" "${hit%%:*}" "${hit#*:}" >&2
     done
     failed=1
   fi
