@@ -394,7 +394,7 @@ impl fmt::Display for Undelivered {
 
 impl std::error::Error for Undelivered {}
 
-/// A quantum that crashed inside [`allow_crashes`]: whose it was, `<world>/<actor type>`,
+/// A quantum that crashed inside [`allow_crashes`]: whose it was, `<world>/<type>.<key>`,
 /// and why, as the runtime says it. A later SDK may say more of a crash, so a pattern on it needs
 /// `..`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -405,7 +405,7 @@ pub struct Crash {
 }
 
 /// A request an actor sent the platform, waiting for the test to [`reply`] to it: whose it
-/// was, `<world>/<actor type>`, the service and kind it asked, and its payload, its fields in the
+/// was, `<world>/<type>.<key>`, the service and kind it asked, and its payload, its fields in the
 /// ABI's encodings. A later SDK may say more of a request, so a pattern on it needs `..`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[non_exhaustive]

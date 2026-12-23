@@ -448,7 +448,7 @@ the reply alone, so a game that needs it asks again.
 
 A crash is whatever ends a quantum before it commits, save the store's failure (below): a panic, a
 trap, a quantum that uses up its [fuel](#limits) or sends more than one quantum may hold, a call the runtime
-refuses, such as a sleep or a write to a `jamfox:` collection, or a fault jamfox does not classify.
+refuses, such as a sleep, or a fault jamfox does not classify.
 
 A crash loses only a command, connect, disconnect or profile reply that crashes alone. When a crash
 leaves several events of a batch unfinished, the next instance is handed the commands, connects,
@@ -590,7 +590,8 @@ fn a_command_out_of_turn_is_refused_and_the_clock_runs_out() {
 What an actor sends with `ctx.send` reaches `received()`, each message's payload read with
 `read::<T>()`; `send` answers with its refusal, if any, read with `refusal::<T>()`.
 The test is the platform: an actor's requests wait in `jamfox::test::requests()` for
-`jamfox::test::reply(..)`, with a `Reply` such as `Reply::found(&profile)`. A crash fails the test
+`jamfox::test::reply(..)`, with a `Reply` such as `Reply::found(&serde_json::json!({ "handle": "ada" }))`,
+which takes the profile as any value that serializes as its JSON. A crash fails the test
 where it happened, unless the test wraps the call in `jamfox::test::allow_crashes(|| ..)`. A game's `Command` needs
 `Serialize` beside `Deserialize` to be sent this way, and a test sends to another actor type with
 that type's `Command`, so a `Command` that other actors' tests send lives in the crate that declares

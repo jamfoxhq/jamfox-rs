@@ -664,11 +664,17 @@ fn overlaid(
 ///         arm(setup);
 ///         Ok(Demo)
 ///     }
+///     fn resume(&mut self, setup: &mut Setup) -> Result<(), Error> {
+///         arm(setup);
+///         Ok(())
+///     }
 ///     fn on_command(_: Pending<'_, Self>, _: PlayerId, command: Command) -> Result<(), Refusal> {
 ///         match command {}
 ///     }
-///     fn on_timer(&mut self, ctx: &mut Ctx, _timer: Timer) -> Next {
-///         arm(ctx);
+///     fn on_timer(&mut self, ctx: &mut Ctx, timer: Timer) -> Next {
+///         // Not arm(ctx): the firing's own timer stands until its handler returns, so arm would
+///         // see it and set nothing, and the commit would take it down.
+///         timer.repeat(ctx, Duration::from_secs(10)).expect("the period is not zero");
 ///         Next::Done
 ///     }
 /// }

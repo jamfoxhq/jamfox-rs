@@ -278,11 +278,11 @@
 //!
 //! [`Store`] is the actor's durable key/value store of MessagePack values, committed with each
 //! quantum, which a handler reaches through [`Ctx::store`] and [`Ctx::store_mut`]. Collections
-//! whose names begin `jamfox:` are the runtime's: writing to one is a crash, and `jamfox:timers`
-//! reads as the timers that stand. Collections whose names begin `sdk:` are this SDK's: a
-//! [`Snapshot`] actor's state is kept in `sdk:state`, and a timer's handler's change to its own
-//! timer, while it works in parts, in `sdk:held`. An actor may read them, and writing to one
-//! panics, which is a crash too.
+//! whose names begin `jamfox:` are the runtime's, and `jamfox:timers` reads as the timers that
+//! stand. Collections whose names begin `sdk:` are this SDK's: a [`Snapshot`] actor's state is
+//! kept in `sdk:state`, and a timer's handler's change to its own timer, while it works in parts,
+//! in `sdk:held`. An actor may read either, and a write to one returns
+//! [`Misuse::ReservedCollection`], writing nothing.
 //!
 //! A row is small: the store keeps a value of at most 4 KiB of MessagePack, under a collection's
 //! name and a key of at most 256 bytes each, and [`Store::set`] returns [`Misuse`] past them,
