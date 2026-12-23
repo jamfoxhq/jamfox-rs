@@ -18,6 +18,9 @@ jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.3.0" }
 serde = { version = "1", features = ["derive"] }
 ```
 
+A commit can stand in for the tag, as `rev = "<commit>"`. Either way the pin holds the game to one
+release, which changes under it only when the pin is moved.
+
 Each actor type's crate then takes both from the workspace:
 
 ```toml
@@ -28,8 +31,10 @@ serde.workspace = true
 
 The SDK is edition 2024 and needs Rust 1.98 or later. You install no Rust: `jamfox build`, `jamfox
 test` and `jamfox serve` build with a toolchain of their own. Build and test with the newest
-release of the `jamfox` command. While the SDK's version is 0.x, a tag that could break a game's
-actors or its tests raises the minor version.
+release of the `jamfox` command: a release of the SDK may ask the runtime for something an older
+command lacks, and that command then refuses the game's actor, or the test's call, naming what it
+lacks. While the SDK's version is 0.x, a tag that could break a game's actors or its tests raises
+the minor version.
 
 ## The shape of an actor crate
 

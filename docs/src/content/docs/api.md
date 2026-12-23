@@ -3,7 +3,8 @@ title: API index
 description: Every public item of the jamfox crate, jamfox::key and jamfox::test, with a line each and a link to the page that explains it, to look up a name.
 ---
 
-Every public item of the crate, by name. Methods are listed under their type.
+Every public item of the crate, by name. Methods are listed under their type. `cargo doc --open`,
+run in a game's workspace, documents every item too, from the crate's own doc comments.
 
 ## jamfox
 

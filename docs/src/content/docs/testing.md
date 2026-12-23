@@ -96,7 +96,9 @@ then panics as not handled.
 `evict` stops the actor's instance, as a crash or an idle release does: its store, its timers and
 its players stay, and the next event starts a new instance from them. Its players should not be
 able to tell. It panics for an actor not made yet, which a first connect makes. It is the test that
-catches state kept only in memory ([A restart](#a-restart)).
+catches state kept only in memory ([A restart](#a-restart)): a thorough test evicts after every
+step, and checks that the players are told exactly what they would have been told without
+evictions.
 
 `WorldActor` is `Clone`.
 

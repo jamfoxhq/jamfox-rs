@@ -229,7 +229,8 @@ one.
 ## The encoding
 
 Every value the SDK sends or stores is MessagePack, written one way: commands and messages, a
-refusal's reason, a `Snapshot` actor's state and every value in the store.
+refusal's reason, a `Snapshot` actor's state and every value in the store. A game's types derive
+serde's traits, and none of the SDK's.
 
 - A struct is a map from its fields' names, as serde names them, never an array by position. So a
   value written by an earlier or later version of its type reads as serde's attributes say: a field

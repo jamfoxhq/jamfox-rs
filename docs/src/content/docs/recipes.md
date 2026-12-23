@@ -493,7 +493,7 @@ sent and served readable by a later version of its code all the same:
 - Never rename a variant or a field that a saved state, a row, a command or a page reads: a kind is
   a variant's name, and a struct is a map keyed by its fields' names. Keep the old name on the wire
   with `#[serde(rename = "…")]`, and give a field added to a saved type `#[serde(default)]`.
-- Pin the SDK by a release's tag, and move the pin on purpose, with the game's tests run against
-  the new one.
+- Pin the SDK by a release's tag or a commit, and move the pin on purpose, with the game's tests
+  run against the new one.
 - Test the largest a `Snapshot` state or a row can get against the store's 4 KiB with
   `jamfox::test::encoded_size`, and the largest view against `jamfox::PAYLOAD_LIMIT`.

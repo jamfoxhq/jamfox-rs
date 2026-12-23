@@ -176,6 +176,16 @@ fn main() {
 A `Manual` actor may also keep a copy of its rows in its fields, which `start` rebuilds from the
 store on every instance.
 
+Give each item that can multiply a row of its own, a player, a move or a stretch of the map, and
+write only the rows a handler changed. There are two ways to keep them:
+
+- **Write each row in the handler that changed it.** A chess game keeps a row per move, and a move
+  writes its own row and the few small rows it changed. This is the simpler, and the one to start
+  with.
+- **Compare against a copy of what the rows hold, and write what differs.** A strategy game keeps
+  its map in rows of 64 tiles, and its tick compares the match with what it last saved. This suits
+  a tick that changes much of a big state, where tracking each change by hand is easy to get wrong.
+
 **From Snapshot to Manual.** An actor type whose earlier version was a `Snapshot` finds that
 version's last saved state still in `sdk:state` while `start` and `resume` run, to read and write
 out as rows of its own. The SDK deletes it in the same commit as the start; a start that fails
