@@ -86,11 +86,10 @@ pub(crate) const REFUSED: &str = "Refused";
 /// The longest meta, in bytes, a message to another actor may carry, 256: what
 /// [`Ctx::send_to_with`](crate::Ctx::send_to_with) returns [`Misuse`](crate::Misuse) past, sending
 /// nothing.
-// The runtime's `META_LIMIT`, which the platform's own copies keep too, and which its tests check
-// this one against. The runtime faults an outbox
-// message with a longer one when one of its targets makes a request, which is a service in
-// `jamfox/` other than `timers`; a `Set` or a `Cancel` to `jamfox/timers`, and a message to any
-// address outside the runtime's realm, may carry any.
+// The runtime's `META_LIMIT`. The runtime faults an outbox message with a longer one when one of
+// its targets makes a request, which is a service in `jamfox/` other than `timers`; a `Set` or a
+// `Cancel` to `jamfox/timers`, and a message to any address outside the runtime's realm, may carry
+// any.
 pub const META_LIMIT: usize = 256;
 
 // A lookup is a request that carries the player's id as its meta, so no id may be longer than a
