@@ -182,8 +182,11 @@ fn main() {}
 ```
 
 A room's `Manual` version would set the guard only while its store holds no mark of being opened,
-since a `Manual` actor's `start` runs on every instance. In a test, advance the clock a little after
-`NewRoom` before connecting to the room ([Testing](/testing/#letting-messages-arrive)).
+since a `Manual` actor's `start` runs on every instance. In a test, advance the clock after `NewRoom`
+before sending the room anything: until the lobby's message has been handed over, a command to the
+room waits behind it, and `send` panics as not handled
+([Testing](/testing/#letting-messages-arrive)). A room nobody opened is tested by connecting to a key
+the lobby never made, which refuses commands until its guard ends it five minutes later.
 
 ## A deadline shown on a page
 

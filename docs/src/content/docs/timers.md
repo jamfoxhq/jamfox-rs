@@ -84,9 +84,15 @@ how much time has really passed by `ctx.now()`. Read the fields; do not change t
 `#[non_exhaustive]`, so a pattern on it needs `..`.
 
 While the handler runs, its own timer still stands, at `timer.at`: `ctx.timer(&timer.name)` reads
-it. Once the handler returns `Next::Done`, the commit takes the timer down, unless the handler set
-it again, with `ctx.set_timer` or `timer.repeat`, or cancelled it. So a guard such as
-`if ctx.timer(name).is_none()` sets nothing inside the timer's own handler.
+it. Once the handler returns `Next::Done`, the commit takes the timer
+down, unless the handler set it again, with `ctx.set_timer` or `timer.repeat`, or cancelled it.
+
+**So "set it if it is missing" never re-arms a timer from its own handler.** A guard such as
+`if ctx.timer(name).is_none() { ctx.set_timer(name, …) }` sees the firing timer, sets nothing, and
+the commit then takes the timer down: the timer fires once and never again, with no error. A
+helper that makes sure a timer stands, called from `start`, `resume` and the other handlers
+([Ctx and Setup](/ctx/#a-helper-that-takes-either)), must not be how `on_timer` re-arms its own
+timer. There, call `timer.repeat` or `ctx.set_timer` unconditionally.
 
 `on_timer` does not run for a firing whose name its batch has already set or cancelled, since the
 timer was moved before the firing was handled.
@@ -269,5 +275,8 @@ fn main() {
 ## In tests
 
 A test's clock stands still until the test moves it with `jamfox::test::advance`, and every timer
-that comes due on the way fires, in order. A timer set for now fires once the clock has moved at
-all ([Testing](/testing/#a-timer-firing)).
+that comes due on the way fires, in order, at its own instant. A timer set for now fires at the
+next instant, one nanosecond later, and each part after a `Next::Again` a nanosecond after the
+last. A timer that falls due exactly where an advance ends fires within that advance, but a message
+it sends another actor arrives only with the next ([Testing](/testing/#letting-messages-arrive),
+[A timer firing](/testing/#a-timer-firing)).
