@@ -1,6 +1,6 @@
 ---
 title: Testing
-description: The whole of jamfox::test - World, WorldActor, Player, Message, Replies, Undelivered, advance, allow_crashes and Crash, requests, reply, Request and Reply, store, assets and encoded_size - with the rule that messages between actors need the clock to move, and worked tests of a command, a refusal, a restart, a timer, two actor types, a crash and a profile.
+description: The whole of jamfox::test - World, WorldActor, Player, Message, Replies, Undelivered, advance, allow_crashes and Crash, requests, reply, Request and Reply, store, assets and encoded_size - with the rule that messages between actors need the clock to move, and worked tests of a command, a refusal, a command the game cannot read, a restart, a timer, two actor types, a crash and a profile.
 ---
 
 `jamfox test` runs a game's tests in the sandbox its actors run in. What it builds and runs, the
@@ -38,7 +38,7 @@ crate, `use super::*;` gives the test the actor's own types instead.
 | `player.received() -> Vec<Message>`                  | the messages the player was sent since the last read                  |
 | `player.disconnect()`                                | closes the player's page; the actor hears them leave                  |
 | `message.kind()`, `payload()`, `read::<T>()`         | a message's kind, its raw payload, and its payload read as a `T`      |
-| `replies.refusal::<T>()`, `messages()`               | the command's refusal, if any, and the raw replies                    |
+| `replies.refusal::<T>()`                             | the game's refusal of the command, if it refused it                   |
 | `advance(duration)`                                  | moves the test's clock forward, running what comes due on the way     |
 | `allow_crashes(\|\| …) -> (R, Vec<Crash>)`           | runs calls in which a crash fails nothing, and lists the crashes      |
 | `requests() -> Vec<Request>`                         | what the actors asked the platform, waiting for answers               |
@@ -108,10 +108,13 @@ pub fn received(&self) -> Vec<Message>;
 pub fn disconnect(self);
 ```
 
-`send` sends a command as the player's page would, and answers once the actor has handled it and
-committed. `command` is a value of the actor's `Command`, written as the SDK writes a message: the
-variant's name is the kind and its content the payload. It answers with the replies, which hold
-the refusal if the actor refused, or with why the command never got through. It panics if nothing
+`send` sends a command as the player's page would, and answers once the actor has answered it and
+committed, as a page's `send` settles. `command` is a value of the actor's `Command`, written as the
+SDK writes a message: the variant's name is the kind and its content the payload. It answers `Ok`
+with `Replies` when the actor ran the command, which hold the game's refusal if it refused; or
+`Err` with why it did not run, `Undelivered::NotRun` with the SDK's sentence when the actor could
+not read it or had ended, or with why it never got through. The answer is the one the actor
+recorded, which a page sending the same command again, after a reconnection say, is given too. It panics if nothing
 handles the command at the present instant, since whatever holds it up passes only as time does,
 and if `command` is no struct or enum variant. The panic says `<kind> from <player> was not handled
 at this instant`. The usual causes:
@@ -122,8 +125,8 @@ at this instant`. The usual causes:
   ([Undelivered](#undelivered));
 - the actor's world was full when the connect would have made it (above).
 
-`received` is every message the actor sent the player since the last call, in order, but for the
-replies `send` answered with. What `on_connect` sent is there as soon as `connect` returns.
+`received` is every message the actor sent the player since the last call, in order. A refusal is
+not among them: it is the command's answer. What `on_connect` sent is there as soon as `connect` returns.
 
 `disconnect` closes the player's page, and the actor hears them leave at once. It takes the
 `Player` by value, so the player cannot be used after it; connect again for a player who comes
@@ -139,7 +142,6 @@ impl Message {
 }
 
 impl Replies {
-    pub fn messages(&self) -> &[Message];
     pub fn refusal<T: DeserializeOwned>(&self) -> Option<T>;
 }
 ```
@@ -148,18 +150,20 @@ impl Replies {
 reads the payload as a `T`, the game's own type or a `serde_json::Value` to look at it as a page
 would, and panics if it is no `T`. `payload()` is the raw MessagePack.
 
-`refusal::<T>()` is the reason the actor refused the command, read as a `T`: a `String` for a
-sentence, the SDK's own among them, or the type the game refused with. It is `None` when the
-command was taken. It panics if the reason is no `T`. `messages()` is the raw replies: a refusal is
-a reply of kind `Refused`; a command that was taken has none.
+`refusal::<T>()` is the reason the game refused the command, read as a `T`: a `String` for a
+sentence, the SDK's own sentence for a reason past 4 KiB among them, or the type the game refused
+with. It is `None` when the actor took the command. It panics if the reason is no `T`. A command
+the SDK could not read is no refusal: `send` answers `Err(Undelivered::NotRun(..))` for it.
 
 ## Undelivered
 
-Why a command never got through, or a player was turned away, as a page's client hears it:
+Why a command did not run or never got through, or a player was turned away, as a page's client
+hears it:
 
 | Variant         | When                                                                                  |
 | --------------- | ------------------------------------------------------------------------------------- |
 | `Ended`         | the actor has ended, which closed the player's stub to it for good                    |
+| `NotRun(String)` | the actor did not run it, and its SDK said why in this sentence: the game could not read it, or the actor had ended before it was handled |
 | `Failed`        | the command's quantum crashed with it alone, so it was dropped; only inside `allow_crashes` |
 | `Broken`        | the actor cannot run: its start failed                                                |
 | `Busy`          | the actor's queue is full                                                             |
@@ -174,7 +178,7 @@ Why a command never got through, or a player was turned away, as a page's client
 `Undelivered` is `#[non_exhaustive]`, so a `match` needs an arm for the rest. It implements
 `std::error::Error`, so `?` passes it on from a test that returns a `Result`.
 
-A test meets `Ended`, `Failed`, `Broken` and `BadId`. The others are what a page's client is told
+A test meets `Ended`, `NotRun`, `Failed`, `Broken` and `BadId`. The others are what a page's client is told
 in production; a test world does not give them.
 
 An ended actor is deleted once every message it sent has been answered, and only then does its
@@ -527,8 +531,44 @@ fn an_increment_out_of_range_is_refused_and_changes_nothing() {
         replies.refusal::<String>().as_deref(),
         Some("Increment.by is 11, above its maximum of 10")
     );
-    // A refusal is a reply to the command, not a message: nothing else reached alice.
+    // A refusal is the command's answer, not a message: nothing else reached alice.
     assert!(alice.received().is_empty());
+}
+```
+
+## A command the game cannot read
+
+A command of a kind the actor's `Command` has no variant for, as a page of another version might
+send, does not run, and the actor goes on:
+
+```rust no_run test_harness
+use jamfox::test::{Undelivered, World};
+use serde::Serialize;
+
+#[derive(Serialize)]
+enum Command {
+    Increment { by: i64 },
+}
+
+#[derive(Serialize)]
+enum Stale {
+    Reset,
+}
+
+#[test]
+fn a_command_the_counter_cannot_read_does_not_run() {
+    let world = World::new();
+    let alice = world.actor("counter", "main").connect("alice");
+
+    let sent = alice.send(&Stale::Reset);
+    assert!(
+        matches!(&sent, Err(Undelivered::NotRun(sentence))
+            if sentence.starts_with("the game could not read this command")),
+        "{sent:?}"
+    );
+    // Nothing crashed: the counter takes the next command.
+    let replies = alice.send(&Command::Increment { by: 1 }).expect("the command got through");
+    assert_eq!(replies.refusal::<String>(), None);
 }
 ```
 

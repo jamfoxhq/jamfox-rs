@@ -83,9 +83,12 @@ fn on_message(state: Pending<'_, Self>, from: Stub, message: <Self::Type as Acto
 
 A message reaches the receiver's `on_message`, decoded as its type's `Message`. It is taken as a
 command is: read-only until `state.accept()`, or refused with `Err(state.refuse(reason))`, which the
-sender hears of in its `on_unhandled` ([Commands and refusals](/commands/#pending)). The SDK refuses
-on its own a message whose kind names no variant or whose payload does not decode, saying why. By
-default, `on_message` refuses every message, saying `this actor takes no messages`.
+sender hears of in its `on_unhandled`, with the reason ([Commands and refusals](/commands/#pending)).
+A message whose kind names no variant, or whose payload does not decode, never reaches
+`on_message`: it does not run, and its sender hears `Unhandled::NotRun` with the SDK's sentence
+saying why, which begins `the game could not read this message: `, and the rest of the receiver's
+batch goes on. By default, `on_message` refuses every message, saying `this actor takes no
+messages`.
 
 Any actor of the world may send to any other, so check who sent it with `from.is::<T>()` or
 `from.cast::<T>()`, which also gives the sender's key:
@@ -147,12 +150,11 @@ fn main() {
 ```
 
 The `Message` type is its own so that a page can never send it: a page's kind is read as a
-`Command`, and a variant only the `Message` has is refused from a page as no command at all. It must
-be a plain enum, as `Command` must, and may not have a variant named `Refused`, the kind a refusal
-comes back as; either fails every start with advice.
+`Command`, and a variant only the `Message` has is no command a page can send. It must be a plain
+enum, as `Command` must, or every start fails with advice.
 
 `jamfox::Nothing` is the `Message` of a type that takes no messages: an enum with no variants, so
-every message is refused, naming none it takes.
+no message runs, each one's sender hearing `NotRun` with a sentence naming none it takes.
 
 ## When a message does not run
 
@@ -160,7 +162,7 @@ every message is refused, naming none it takes.
 fn on_unhandled(&mut self, ctx: &mut Ctx, to: Stub, kind: &str, meta: &[u8], why: Unhandled);
 ```
 
-A message that will never run comes back to its sender's `on_unhandled`, once, with whom it went
+A message that did not run, or will never run, comes back to its sender's `on_unhandled`, once, with whom it went
 to, its kind, its meta (empty unless it was sent with `send_to_with`) and why. By default it writes
 `jamfox: a <kind> sent to <to> did not run: <why>` to stderr. The sender is not told when a message
 has run.
@@ -169,7 +171,8 @@ has run.
 
 | Variant               | When                                                                                          |
 | --------------------- | --------------------------------------------------------------------------------------------- |
-| `Refused(Reason)`     | the receiver refused it, in `on_message` or because its build could not read it              |
+| `Refused(Reason)`     | the receiver's `on_message` refused it, with this reason                                     |
+| `NotRun(String)`      | the receiver's SDK did not run it, saying why: it could not read it, or the receiver had ended before it was handled |
 | `NoSuchActor`         | the game has no actor type of that name                                                        |
 | `TooManyActors`       | the receiver did not exist, and the world already holds as many actors as it may              |
 | `TooBig`              | it was over a message's limits; `send_to` refuses those first, so this comes only from a platform whose limits are lower |
@@ -206,6 +209,7 @@ fn not_opened(ctx: &mut Ctx, to: Stub, kind: &str, why: Unhandled) {
     };
     let said = match &why {
         Unhandled::Refused(reason) => reason.read::<String>().unwrap_or_else(|e| e),
+        Unhandled::NotRun(sentence) => sentence.clone(),
         Unhandled::TooManyActors => "the world holds as many tables as it may".to_owned(),
         Unhandled::Failed => "the table could not run".to_owned(),
         other => other.to_string(),

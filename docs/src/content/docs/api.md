@@ -73,7 +73,7 @@ Every public item of the crate, by name. Methods are listed under their type.
 | `Stub::is`, `Stub::cast`     | whether an untyped stub is of a type, and it as that type                  | [Messages](/messages/#stub) |
 | `AnyType`                    | the type of an untyped `Stub`                                              | [Messages](/messages/#stub) |
 | `Nothing`                    | the `Message` of a type that takes none                                    | [Messages](/messages/#receiving) |
-| `Unhandled`                  | why a message did not run                                                  | [Messages](/messages/#when-a-message-does-not-run) |
+| `Unhandled`                  | why a message did not run: refused, not run, or never delivered            | [Messages](/messages/#when-a-message-does-not-run) |
 | `Reason`                     | the receiver's reason for a refusal: `read`, `as_bytes`                    | [Messages](/messages/#when-a-message-does-not-run) |
 | `Misuse`                     | a call the game made that was refused                                      | [Errors](/errors/#misuse) |
 | `Decline`                    | declines a key in `start`: `new`, `reason`                                 | [Ending an actor](/ending/#declining-a-key) |
@@ -103,8 +103,8 @@ Every public item of the crate, by name. Methods are listed under their type.
 | `WorldActor`            | one actor of a world: `connect`, `try_connect`, `evict`        | [Testing](/testing/#worldactor) |
 | `Player`                | a connected player: `send`, `received`, `disconnect`           | [Testing](/testing/#player) |
 | `Message`               | a message a player received: `kind`, `payload`, `read`         | [Testing](/testing/#message-and-replies) |
-| `Replies`               | the replies to a command: `refusal`, `messages`                | [Testing](/testing/#message-and-replies) |
-| `Undelivered`           | why a command never got through                                | [Testing](/testing/#undelivered) |
+| `Replies`               | what the actor answered a command it ran: `refusal`            | [Testing](/testing/#message-and-replies) |
+| `Undelivered`           | why a command did not run or never got through                 | [Testing](/testing/#undelivered) |
 | `advance`               | moves the test's clock                                         | [Testing](/testing/#the-clock) |
 | `allow_crashes`         | runs calls in which a crash fails nothing                      | [Testing](/testing/#expecting-a-crash) |
 | `Crash`                 | a crash inside `allow_crashes`: `actor`, `reason`              | [Testing](/testing/#expecting-a-crash) |

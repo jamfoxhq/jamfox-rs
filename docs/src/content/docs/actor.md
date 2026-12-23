@@ -125,7 +125,7 @@ fn main() {
 
 `Command`, and the `Message` of `Type`, must be plain enums in serde's default representation.
 The SDK checks both at every start: one with `#[serde(tag = "…")]`, `untagged` or `content` fails
-the start with advice, and so does a `Message` with a variant named `Refused`.
+the start with advice.
 
 `EVENTS_PER_COMMIT` must be at least 1; 0 fails the build. The default takes everything queued that
 fits into one quantum. When a quantum crashes, the other events of its batch are run again, each
@@ -201,7 +201,8 @@ fn on_unhandled(&mut self, ctx: &mut Ctx, to: Stub, kind: &str, meta: &[u8], why
 }
 ```
 
-A message this actor sent did not run: refused, or never deliverable. It runs once for each such
+A message this actor sent did not run: refused, not run by the receiver's SDK, or never
+deliverable. It runs once for each such
 message. By default it writes that line to stderr ([Messages between actors](/messages/#when-a-message-does-not-run)).
 
 ## on_connect and on_disconnect
