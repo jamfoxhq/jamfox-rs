@@ -13,8 +13,23 @@ with each; this page is the SDK's API for it.
 pub struct PlayerId(/* private */);
 ```
 
-A player's id: stable, opaque and never empty, 1 to 64 bytes. It means nothing to a person: show
-their handle instead ([Asking the platform](/platform/)).
+A player's id: stable, opaque and never empty. It means nothing to a person: show their handle
+instead ([Asking the platform](/platform/)).
+
+Two rules apply, and they differ:
+
+- **Every id an actor is given outside a test is 1 to 64 of `A-Z`, `a-z`, `0-9`, `-` and `_`.**
+  Jamfox issues ids of no other form, and `jamfox serve` ends a page whose `?player=` is of another
+  form. So a real player's id is always a valid key, and `key PlayerId` stubs to it always work
+  ([Players and pages](https://docs.jamfox.com/concepts/players-and-pages/#what-an-actor-knows-about-a-player)).
+- **A `PlayerId` itself checks only the length: 1 to 64 bytes of any text.** Parsing, `try_from`
+  and deserializing all take `"bad id!"` or `"é"`, and refuse only an empty text and one longer
+  than 64 bytes. So a `PlayerId` read out of a command or a row may be of a form no real player
+  has, and a stub keyed by it then fails with `Misuse::NotAKey`.
+
+A test's `connect` checks only the length too ([Testing](/testing/#worldactor)), so a test can
+hand an actor an id no real player has. Name a test's players by ids of the real form, such as
+`alice` or `p-1`, unless that is what the test is about.
 
 Where one comes from:
 
@@ -22,10 +37,10 @@ Where one comes from:
   the player, as the connection says. This is the only id that proves who sent a command.
 - **`ctx.players()`**, everyone connected.
 - **Text**, with `str::parse` or `PlayerId::try_from(String)`, which return
-  `Misuse::NotAPlayerId` for an empty text or one longer than 64 bytes. Use it to read back an id
-  you stored as text, such as a row's key, and in tests to name a player.
+  `Misuse::NotAPlayerId` for an empty text or one longer than 64 bytes, and take any other. Use it
+  to read back an id you stored as text, such as a row's key, and in tests to name a player.
 - **Deserializing**, under the same rules, so a `PlayerId` field in a command, a message or a saved
-  state is checked as it is read.
+  state is checked for its length as it is read, and for nothing else.
 
 An id made from text proves nothing about who is connected or that the player exists: it is only
 text in the shape of an id. There is no `Default`, so a seat nobody has taken is an
@@ -56,6 +71,8 @@ fn main() -> Result<(), Misuse> {
     assert_eq!(scores.get("bob"), Some(&1));
 
     assert_eq!("".parse::<PlayerId>(), Err(Misuse::NotAPlayerId { size: 0, limit: 64 }));
+    // Only the length is checked: this is a PlayerId, though no real player has it.
+    assert!("bad id!".parse::<PlayerId>().is_ok());
     Ok(())
 }
 ```
