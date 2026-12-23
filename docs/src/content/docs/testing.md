@@ -79,9 +79,11 @@ pub fn evict(&self);
 ```
 
 `connect` connects `player` to the actor as a page connects: the actor hears them arrive, and what
-it sends them reaches `received()`. `player` is the player's id. A real one is 1 to 64 of `A-Z`,
-`a-z`, `0-9`, `-` and `_`; a test may use any text of 1 to 64 bytes, and an empty or longer one is
-turned away as `BadId`. `connect` panics if the world turns the player away; `try_connect` returns
+it sends them reaches `received()`. `player` is the player's id. Every id an actor is given
+outside a test, on Jamfox or under `jamfox serve`, is 1 to 64 of `A-Z`, `a-z`, `0-9`, `-` and `_`.
+`connect` checks only the length: it takes any text of 1 to 64 bytes, such as `"bad id!"`, and
+turns an empty or longer one away as `BadId`. So use ids of the real form, such as `"alice"`,
+unless the test is about an id no real player has ([Players and views](/players/#playerid)). `connect` panics if the world turns the player away; `try_connect` returns
 why instead. One player may connect to several actors, each `Player` a stub of its own. Connecting
 a player to an actor they are connected to already panics, saying so; `disconnect` first.
 

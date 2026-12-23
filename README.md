@@ -158,9 +158,10 @@ Interior mutability (`Cell`, `RefCell`, `Mutex`, atomics) can change state throu
 actor state.
 
 `player` is who sent the command, according to the connection; a `PlayerId` inside a command proves
-nothing about the sender. A player id is 1 to 64 bytes, the runtime's limit, so a key that joins
-one to a prefix of its own always fits the store's 256 bytes for a key, and a command naming any
-other is refused.
+nothing about the sender. A `PlayerId` is 1 to 64 bytes, the runtime's limit, so a key that joins
+one to a prefix of its own always fits the store's 256 bytes for a key, and a command naming a
+longer one is refused. Its parsing checks only that length; the ids Jamfox gives actors are always
+1 to 64 of `A-Z`, `a-z`, `0-9`, `-` and `_`.
 
 ## Messages and players
 
