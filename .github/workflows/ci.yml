@@ -1,5 +1,6 @@
-# ci.sh, on every push to main and every pull request, with the jamfox CLI release .jamfox-cli
-# names, which ships the Rust it builds with.
+# ci.sh, on every push to main and every pull request, forks' among them: it needs no secret and
+# can write nothing. With the jamfox CLI release .jamfox-cli names, which ships the Rust it builds
+# with, and Node 24, which builds the reference in docs/.
 name: ci
 
 on:
@@ -35,6 +36,9 @@ jobs:
           sha256sum -c "$asset.sha256"
           mkdir -p bin && tar -xzf "$asset" -C bin
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
       # The toolchain the CLI fetches the first time it builds, about 1 GB, kept for the CLI that
       # fetched it.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
