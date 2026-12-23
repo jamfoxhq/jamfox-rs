@@ -207,7 +207,8 @@ impl WorldActor {
     }
 
     /// [`WorldActor::connect`], answering why the world turned the player away, as a page hears it:
-    /// `Broken` while the actor cannot start, say.
+    /// `BadId` for an id the runtime does not take, say. A connect to an actor whose start fails is
+    /// not turned away: the player's next [`Player::send`] answers `Broken`.
     #[track_caller]
     pub fn try_connect(&self, player: &str) -> Result<Player, Undelivered> {
         let connected = call(json!({
