@@ -1,0 +1,238 @@
+---
+title: Commands and refusals
+description: How to declare an actor type's Command enum, how a command's kind and payload are read, how every message and row the SDK writes is encoded, and how on_command accepts, refuses or checks a command through Pending, with within for ranges.
+---
+
+A command is what a page sends an actor: a kind, such as `Move`, and a payload. The SDK reads it as
+a variant of the actor type's `Command` enum and hands it to `on_command`, which accepts it or
+refuses it. [Players and pages: Commands](https://docs.jamfox.com/concepts/players-and-pages/#commands)
+says what the platform does with a command; this page is the SDK's side.
+
+## The Command enum
+
+`Actor::Command` is a plain enum deriving `Deserialize`. Derive `Serialize` too, so that a test can
+send it as a page would ([Testing](/testing/)).
+
+```rust no_run
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+enum Command {
+    /// The page sends `send("Move", { from: "e2", to: "e4" })`.
+    Move { from: String, to: String },
+    /// The page sends `send("Resign", {})`.
+    Resign,
+    /// A field the page may leave out.
+    Chat {
+        text: String,
+        #[serde(default)]
+        to_team: bool,
+    },
+}
+```
+
+How a command is read:
+
+- **The kind is the variant's name**, as serde names it: `Move`. A `#[serde(rename)]` changes it,
+  and `#[serde(alias)]` and a `#[serde(other)]` variant work as they do anywhere in serde.
+- **The payload is the variant's content**: a map of a struct variant's fields, by name. A unit
+  variant takes nil or any map, and ignores what is in it. A struct variant reads nil as an empty
+  map. A newtype or tuple variant reads its content as serde does. An empty payload reads as nil.
+- **A member the variant has no field for is ignored**, at any depth, so a page or an actor of
+  another version may send members this build does not know. A misspelt member is ignored too, and
+  its field then takes its default, or the command is refused as missing it.
+- **A missing member is refused**, unless its field is an `Option` or has `#[serde(default)]`.
+
+The enum must be in serde's default representation. One with `#[serde(tag = "…")]`, with or without
+`content`, or with `#[serde(untagged)]`, fails every start with advice, since a command's variant is
+its kind, not a field of its payload.
+
+Once a game is deployed, add variants and never rename them: a page that sends the old kind would
+be refused.
+
+## What the SDK refuses on its own
+
+The SDK refuses a command before `on_command` runs, with a sentence as its reason, when:
+
+- its kind names no variant: `no handler for command Jump; this game takes Move, Resign, Chat`;
+- its payload does not read as the variant: `Move could not be decoded: ` and serde's reason;
+- bytes are left over after the variant's content.
+
+## Pending
+
+`on_command` gets the state as a `Pending`: the state and its `Ctx`, both read-only.
+
+- `state.accept()` takes the command and gives `(&mut Self, &mut Ctx)` to change.
+- `state.refuse(reason)` refuses it, and gives the `Refusal` to return as `Err`.
+- `state.check(result)` gives the `Pending` back for an `Ok(())`, and refuses with the reason for an
+  `Err`, for `?`.
+- Before either, `state.field` reads the state, and `state.ctx()` reads the clock, the players, the
+  timers and the store.
+
+Each of `accept`, `refuse` and `check` consumes the `Pending`, so a handler either refuses or
+accepts, and the compiler rejects anything that changes the state before `accept()` or refuses
+after it. A refused command has changed nothing. Returning `Ok(())` without accepting also changes
+nothing, and tells nobody.
+
+```rust no_run
+use jamfox::{Actor, Error, Main, Pending, PlayerId, Refusal, Setup, Snapshot, within};
+use serde::{Deserialize, Serialize};
+
+jamfox::actor_types! { Board = "board": jamfox::Nothing, key Main; }
+
+#[derive(Serialize, Deserialize)]
+enum Command {
+    Place { x: u32, y: u32 },
+    Clear,
+}
+
+/// A refusal with structure, which the page receives as `{ x, y, by }`.
+#[derive(Serialize)]
+struct Taken {
+    x: u32,
+    y: u32,
+    by: PlayerId,
+}
+
+#[derive(Serialize)]
+struct Placed {
+    x: u32,
+    y: u32,
+    by: PlayerId,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Grid {
+    owner: Option<PlayerId>,
+    stones: Vec<(u32, u32, PlayerId)>,
+}
+
+impl Actor for Grid {
+    type Command = Command;
+    type Type = Board;
+    type Persistence = Snapshot;
+
+    fn start(_: &mut Setup, _: Main) -> Result<Self, Error> {
+        Ok(Grid::default())
+    }
+
+    fn on_command(
+        state: Pending<'_, Self>,
+        player: PlayerId,
+        command: Command,
+    ) -> Result<(), Refusal> {
+        match command {
+            Command::Place { x, y } => {
+                // Refused here, nothing has changed.
+                let state = state.check(within("Place.x", x, 0..8))?;
+                let state = state.check(within("Place.y", y, 0..8))?;
+                if let Some((_, _, by)) = state.stones.iter().find(|s| (s.0, s.1) == (x, y)) {
+                    let by = by.clone();
+                    return Err(state.refuse(Taken { x, y, by }));
+                }
+                let (grid, ctx) = state.accept();
+                // The first to place a stone owns the board.
+                grid.owner.get_or_insert_with(|| player.clone());
+                grid.stones.push((x, y, player.clone()));
+                ctx.send_all(Placed { x, y, by: player })
+                    .expect("two numbers and an id are never too big");
+            }
+            Command::Clear => {
+                if state.owner.as_ref() != Some(&player) {
+                    return Err(state.refuse("only the board's owner clears it"));
+                }
+                let (grid, _ctx) = state.accept();
+                grid.stones.clear();
+            }
+        }
+        Ok(())
+    }
+}
+
+fn main() {
+    jamfox::run::<Grid>()
+}
+```
+
+`player` is who sent the command, as the connection says. A `PlayerId` inside a command names
+someone else and proves nothing about who sent it, and one longer than an id can be, 64 bytes, is
+refused with the command as not decoding ([Players and views](/players/#playerid)).
+
+## within
+
+```rust ignore
+pub fn within<T: PartialOrd + Display>(field: &str, value: T, range: impl RangeBounds<T>)
+    -> Result<(), String>;
+```
+
+Says whether `value` lies in `range`, in words a refusal can carry. It is made for `state.check`:
+
+```rust
+use jamfox::within;
+
+assert_eq!(within("Bet.chips", 5, 1..=100), Ok(()));
+assert_eq!(
+    within("Bet.chips", 0, 1..=100),
+    Err("Bet.chips is 0, below its minimum of 1".to_owned())
+);
+assert_eq!(
+    within("Bet.chips", 101, 1..=100),
+    Err("Bet.chips is 101, above its maximum of 100".to_owned())
+);
+assert_eq!(
+    within("Move.rank", 8, 0..8),
+    Err("Move.rank is 8, at or above its limit of 8".to_owned())
+);
+```
+
+An end the range excludes says `at or below its limit of` or `at or above its limit of`. A value
+that does not compare, such as a NaN, lies in no range with an end, and is refused by the range's
+first end.
+
+## Refusals
+
+A reason is any `Serialize`, and reaches the page as a value: a string is a sentence, and a struct
+or an enum is structured. serde decides the shape: a struct is a map of its fields, a unit struct or
+`()` is nil, a unit variant a string, and a newtype its inner value.
+
+A refusal goes back to the page that sent the command alone, as a reply of kind `Refused` carrying
+the command's meta, which the browser client hands to the stub's `replied` handler
+([Writing the page](https://docs.jamfox.com/guides/writing-the-page/)). A refusal of another actor's
+message goes back to that actor ([Messages between actors](/messages/#when-a-message-does-not-run)).
+
+A refusal is bounded as a message is ([Limits](https://docs.jamfox.com/concepts/limits/#messages-and-commands)).
+One too big to send, or whose reason cannot be written, is sent with a sentence of the SDK's in
+place of its reason, and a line on stderr says what went wrong. The command is refused either way.
+
+A `Refusal` belongs to the command that made it. Only `Pending::refuse` and `Pending::check` make
+one.
+
+## The encoding
+
+Every value the SDK sends or stores is MessagePack, written one way: commands and messages, a
+refusal's reason, a `Snapshot` actor's state and every value in the store.
+
+- A struct is a map from its fields' names, as serde names them, never an array by position. So a
+  value written by an earlier or later version of its type reads as serde's attributes say: a field
+  added since reads with `#[serde(default)]`, and a field the reader does not know is ignored.
+- A type that serde writes one way for people and another for machines, such as a uuid, a date or
+  an IP address, is written the way for people: a page gets the string it would show.
+- NaN and the infinities arrive as themselves. Bytes marked with `serde_bytes` are MessagePack
+  bytes.
+- A unit struct is nil, as `()` is, wherever it is in a value, so a page reads it as `null`. A
+  message that is itself a unit struct or a unit variant is sent with an empty map as its payload.
+- A map's keys need not be strings, but a page's object has only string keys. A command field such
+  as `BTreeMap<u32, _>` refuses the `{"3": …}` a page sends, so key it by `String`, or take a list
+  of pairs.
+- The SDK does not turn on serde_json's `float_roundtrip` feature. A game that reads floats with
+  serde_json itself, and needs each to read back as the float written, turns it on in its own
+  `Cargo.toml`.
+
+The browser client decodes each message into a plain value, and encodes each command from one
+([Browser client](https://docs.jamfox.com/reference/browser-client/)).
+
+## Interior mutability
+
+Keep `Cell`, `RefCell`, `Mutex` and atomics out of an actor's state. They can change the state
+through the read-only `Pending`, and a `Snapshot` actor would then save that change although the
+command was refused ([State: What state should not hold](https://docs.jamfox.com/concepts/state/#what-state-should-not-hold)).

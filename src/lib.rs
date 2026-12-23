@@ -344,6 +344,8 @@ mod misuse;
 mod persistence;
 mod player;
 mod profiles;
+#[cfg(doctest)]
+mod reference;
 #[allow(unsafe_code)]
 mod region;
 mod run;

@@ -2,7 +2,8 @@
 
 Jamfox runs multiplayer games whose logic lives on the server: each game is a world of actors, and
 each actor is a Rust program built for `wasm32-wasip1` and run in Jamfox's sandbox. This is the SDK
-a game's actors are written against, the cargo package `jamfox`.
+a game's actors are written against, the cargo package `jamfox`. Its reference's sources are in
+[`docs/`](docs), a page for each part of the API, whose Rust samples `cargo test` compiles.
 
 ## Installing it
 
