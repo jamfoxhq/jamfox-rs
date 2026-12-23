@@ -90,9 +90,12 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" >/dev/null
           echo "tagged $SHA as $TAG"
+      # Run from the packed reference's directory, outside the checkout, so gh is told the
+      # repository: it cannot read it from a git remote there.
       - name: Release it with the reference
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.which.outputs.tag }}
         run: |
           cd "$RUNNER_TEMP/reference"
