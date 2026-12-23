@@ -10,8 +10,10 @@ root=$(pwd -P)
 failed=0
 
 # Passing over example/.jamfox, where `jamfox build` and `jamfox test` write the example's builds,
-# with copies of its pages' scripts.
-files=$(find . \( -name node_modules -o -name target -o -name .jamfox -o -name .git \) -prune -o \
+# with copies of its pages' scripts, and docs/dist and docs/.astro, where Astro builds the
+# reference.
+files=$(find . \( -name node_modules -o -name target -o -name .jamfox -o -name .git \
+  -o -path ./docs/dist -o -path ./docs/.astro \) -prune -o \
   -type f \( -name '*.md' -o -name '*.rs' -o -name '*.js' -o -name '*.ts' -o -name '*.toml' \) -print)
 
 for file in $files; do
@@ -25,6 +27,11 @@ for file in $files; do
     target=${target%%#*}
     case $target in
       '' | http://* | https://* | mailto:* | *::*) continue ;;
+    esac
+    # A reference page links the reference's other pages from the build's root, `/timers/`,
+    # which the docs kit checks as it builds.
+    case $file:$target in
+      ./docs/src/content/docs/*:/*) continue ;;
     esac
     case $target in
       [A-Za-z_]*) case $target in *.* | */*) ;; *) continue ;; esac ;;

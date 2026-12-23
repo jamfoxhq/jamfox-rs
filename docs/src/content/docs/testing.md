@@ -1,0 +1,667 @@
+---
+title: Testing
+description: The whole of jamfox::test - World, WorldActor, Player, Message, Replies, Undelivered, advance, allow_crashes and Crash, requests, reply, Request and Reply, store, assets and encoded_size - with the rule that messages between actors need the clock to move, and worked tests of a command, a refusal, a restart, a timer, two actor types, a crash and a profile.
+---
+
+`jamfox test` runs a game's tests in the sandbox its actors run in. What it builds and runs, the
+sandbox's rules, fuel and filters are in [Testing a game](https://docs.jamfox.com/guides/testing/).
+This page is the test API, `jamfox::test`: a test makes a world of the game's actors, played as
+Jamfox plays them, and acts as its players and as the platform.
+
+Everything in `jamfox::test` but `encoded_size` works only under `jamfox test`, and panics in a
+test run any other way, saying so. `jamfox build` refuses an actor that calls it.
+
+## Where tests go
+
+Put an actor type's tests in its own crate, in `src/tests.rs`, with `#[cfg(test)] mod tests;` at
+the end of `src/main.rs`, as the [starter](https://github.com/jamfoxhq/starter) does. Then:
+
+- derive `Serialize` on the `Command` as well as `Deserialize`, so that a test can send it;
+- derive `Deserialize` on the messages the actor sends, so that a test can read them as their own
+  types; or read them as `serde_json::Value`, with `serde_json` as a dependency;
+- to send to an actor type of another crate, use that type's `Command` from the crate both can
+  name, beside `actor_types!` ([Actor types and keys](/actor-types/#a-game-of-several-actor-types)).
+
+The samples below each stand alone, so each declares the commands it sends. In the actor's own
+crate, `use super::*;` gives the test the actor's own types instead.
+
+## The API at a glance
+
+| Item                                                 | What it does                                                          |
+| ---------------------------------------------------- | --------------------------------------------------------------------- |
+| `World::new() -> World`                              | a fresh world of the game's actors, with nothing in it                |
+| `world.actor(type, key) -> WorldActor`               | names one actor of the world; makes nothing                           |
+| `actor.connect(player) -> Player`                    | connects a player, as a page opens a stub; the actor hears them arrive |
+| `actor.try_connect(player) -> Result<Player, Undelivered>` | the same, answering why the world turned them away              |
+| `actor.evict()`                                      | stops the actor's instance; the next event starts a new one           |
+| `player.send(&command) -> Result<Replies, Undelivered>` | sends a command as the player's page would                         |
+| `player.received() -> Vec<Message>`                  | the messages the player was sent since the last read                  |
+| `player.disconnect()`                                | closes the player's page; the actor hears them leave                  |
+| `message.kind()`, `payload()`, `read::<T>()`         | a message's kind, its raw payload, and its payload read as a `T`      |
+| `replies.refusal::<T>()`, `messages()`               | the command's refusal, if any, and the raw replies                    |
+| `advance(duration)`                                  | moves the test's clock forward, running what comes due on the way     |
+| `allow_crashes(\|\| …) -> (R, Vec<Crash>)`           | runs calls in which a crash fails nothing, and lists the crashes      |
+| `requests() -> Vec<Request>`                         | what the actors asked the platform, waiting for answers               |
+| `reply(&request, Reply)`                             | answers a request as the platform would                               |
+| `store() -> Store`                                   | a store of the test's own, for code that takes a `Store`              |
+| `assets(type)`                                       | mounts an actor type's assets at the test's `/`                       |
+| `encoded_size(&value) -> usize`                      | how many bytes a value takes in the store                             |
+
+Every call runs whatever its act leads to at the clock's present instant before it returns. Time
+passes only when the test advances it.
+
+## World
+
+```rust ignore
+pub fn new() -> World;
+pub fn actor(&self, actor_type: &str, key: &str) -> WorldActor;
+```
+
+`World::new()` makes a fresh world, holding no actors, with any number of actors of each of the
+game's types to come. A test may make several worlds; they share the test's clock.
+
+`world.actor(type, key)` names the actor with that type and key, compiling the type from the game's
+build the first time a test names it. It panics for a type the game lacks, naming those it has.
+Naming an actor makes nothing: a player's connect, or another actor's message, makes it, as in
+production. `key` is the key as the wire writes it: `"main"`, `"7"`, or for a `json` key the text
+its stub gives, `Region::new((4, 7))?.key_text()`.
+
+A test may hold several actors of several types in one world: name each, and connect players to
+each.
+
+## WorldActor
+
+```rust ignore
+pub fn connect(&self, player: &str) -> Player;
+pub fn try_connect(&self, player: &str) -> Result<Player, Undelivered>;
+pub fn evict(&self);
+```
+
+`connect` connects `player` to the actor as a page connects: the actor hears them arrive, and what
+it sends them reaches `received()`. `player` is the player's id, any 1 to 64 of `A-Z`, `a-z`,
+`0-9`, `-` and `_`. `connect` panics if the world turns the player away; `try_connect` returns why
+instead. One player may connect to several actors, each `Player` a stub of its own.
+
+`evict` stops the actor's instance, as a crash or an idle release does: its store, its timers and
+its players stay, and the next event starts a new instance from them. Its players should not be
+able to tell. It panics for an actor not made yet, which a first connect makes. It is the test that
+catches state kept only in memory ([A restart](#a-restart)).
+
+`WorldActor` is `Clone`.
+
+## Player
+
+```rust ignore
+pub fn send(&self, command: &impl Serialize) -> Result<Replies, Undelivered>;
+pub fn received(&self) -> Vec<Message>;
+pub fn disconnect(self);
+```
+
+`send` sends a command as the player's page would, and answers once the actor has handled it and
+committed. `command` is a value of the actor's `Command`, written as the SDK writes a message: the
+variant's name is the kind and its content the payload. It answers with the replies, which hold
+the refusal if the actor refused, or with why the command never got through. It panics if nothing
+handles the command at the present instant, since whatever holds it up passes only as time does,
+and if `command` is no struct or enum variant.
+
+`received` is every message the actor sent the player since the last call, in order, but for the
+replies `send` answered with. What `on_connect` sent is there as soon as `connect` returns.
+
+`disconnect` closes the player's page, and the actor hears them leave at once. It takes the
+`Player` by value, so the player cannot be used after it; connect again for a player who comes
+back.
+
+## Message and Replies
+
+```rust ignore
+impl Message {
+    pub fn kind(&self) -> &str;
+    pub fn payload(&self) -> &[u8];
+    pub fn read<T: DeserializeOwned>(&self) -> T;
+}
+
+impl Replies {
+    pub fn messages(&self) -> &[Message];
+    pub fn refusal<T: DeserializeOwned>(&self) -> Option<T>;
+}
+```
+
+`kind()` is the message's kind, the name of the struct or variant the actor sent. `read::<T>()`
+reads the payload as a `T`, the game's own type or a `serde_json::Value` to look at it as a page
+would, and panics if it is no `T`. `payload()` is the raw MessagePack.
+
+`refusal::<T>()` is the reason the actor refused the command, read as a `T`: a `String` for a
+sentence, the SDK's own among them, or the type the game refused with. It is `None` when the
+command was taken. It panics if the reason is no `T`. `messages()` is the raw replies: a refusal is
+a reply of kind `Refused`; a command that was taken has none.
+
+## Undelivered
+
+Why a command never got through, or a player was turned away, as a page's client hears it:
+
+| Variant         | When                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------- |
+| `Ended`         | the actor has ended, which closed the player's stub to it for good                    |
+| `Failed`        | the command's quantum crashed with it alone, so it was dropped; only inside `allow_crashes` |
+| `Broken`        | the actor cannot run: its start failed                                                |
+| `Busy`          | the actor's queue is full                                                             |
+| `Crowded`       | too many connects and commands were already waiting for whatever drives the world     |
+| `Full`          | the actor was never made: its world holds as many actors as it may                   |
+| `NoSuchActor`   | the game has no actor of the type the player's stub names                             |
+| `Replaced`      | the world ended this stub for a later one of the same player's                         |
+| `BadId`         | the player's id is one the runtime does not take                                      |
+| `Stopped`       | whatever drove the world has stopped                                                  |
+| `Other(String)` | a reason a newer runtime gives that this build does not know                          |
+
+`Undelivered` is `#[non_exhaustive]`, so a `match` needs an arm for the rest. It implements
+`std::error::Error`, so `?` passes it on from a test that returns a `Result`.
+
+To connect again to an ended actor's key makes its next life, once the ended one is gone, a moment
+later on the test's clock.
+
+## Players' ids in a test
+
+A test names a player by text: `actor.connect("alice")`. To compare with an id the actor sends, or
+to call a game function that takes one, make a `PlayerId` from the same text:
+
+```rust
+use jamfox::PlayerId;
+
+fn main() {
+    let alice: PlayerId = "alice".parse().expect("alice is a player id");
+    assert_eq!(alice, "alice");
+}
+```
+
+[Players and views](/players/#playerid) lists every way to make one.
+
+## The clock
+
+```rust ignore
+pub fn advance(by: Duration);
+```
+
+A test's clock starts at midnight UTC on 1 January 2000 and reads one instant until the test moves
+it: `SystemTime::now()` reads the same in the test and in every actor, until `advance`. Moving it
+runs everything that comes due on the way, in order: timers, and messages between actors. It
+panics if a quantum on the way crashes outside `allow_crashes`. Sleeping is a crash in a test as it
+is in an actor; move the clock instead.
+
+What needs the clock to move:
+
+- **A timer**, which fires once the clock reaches its instant; one set for now fires once the clock
+  has moved at all.
+- **A message from one actor to another** (below).
+
+What does not: a player's `send`, which answers once the actor has handled it; `connect` and what
+`on_connect` sends; `disconnect`; `reply` to a request; `evict`.
+
+## Letting messages arrive
+
+In a test world, a message from one actor to another is handed over only once the test's clock has
+moved on from the instant it was sent, and its receiver's answer only once the clock has moved
+again. Until then the receiver has not heard it. A test that sends a command whose handler messages
+another actor, then talks to that actor, advances the clock first, or it finds the receiver as it
+was: a room that refuses a player because the lobby's message that opens it has not arrived, say.
+
+One small advance lets a whole exchange settle: each hop is handed over at the clock's next
+instant, and `advance` runs every instant on the way. A millisecond is plenty; it also fires any
+timer due within it.
+
+```rust ignore
+/// Lets the messages between actors that the last call sent arrive, and their answers.
+fn settle() {
+    jamfox::test::advance(std::time::Duration::from_millis(1));
+}
+```
+
+[Two actor types exchanging a message](#two-actor-types-exchanging-a-message) uses it.
+
+## Expecting a crash
+
+```rust ignore
+pub fn allow_crashes<R>(calls: impl FnOnce() -> R) -> (R, Vec<Crash>);
+
+#[non_exhaustive]
+pub struct Crash {
+    pub actor: String,
+    pub reason: String,
+}
+```
+
+A crash in an actor fails the test at the call that ran it, saying why and what the actors wrote,
+unless the call is made inside `allow_crashes`. Inside it, the worlds do what they do in
+production: a command whose quantum crashed alone is dropped, and `send` returns
+`Err(Undelivered::Failed)`; a timer's firing is tried again later. It returns what `calls` returned
+and every crash that happened. A `Crash`'s `actor` names the world and the actor, as
+`<world>/<type>.<key>`, and its `reason` is the runtime's.
+
+A crash after `allow_crashes` returns, a firing's next try say, fails the test as any other, so a
+test of how a game recovers from a crash advances the clock inside it.
+
+`#[should_panic]` tests never run under `jamfox test`: check a `Result`, a refusal or a crash
+instead ([Testing a game](https://docs.jamfox.com/guides/testing/#running-the-tests)).
+
+## Answering the platform
+
+```rust ignore
+pub fn requests() -> Vec<Request>;
+pub fn reply(request: &Request, reply: Reply);
+```
+
+The test is the platform. What the actors ask it, such as `ctx.ask_profile`, waits in `requests()`,
+which returns every request sent since the test last asked, until the test answers each with
+`reply`. The actor's handler for the answer, such as `on_profile`, runs before `reply` returns.
+
+`Request` has public fields `actor` (the world and the actor that asked, `<world>/<type>.<key>`),
+`service` (`profiles` for a profile), `kind` (`Lookup`) and `payload` (its raw fields), and one
+method, `player()`, the player a profile's question asks about, or `None` for any other request.
+It is `#[non_exhaustive]`.
+
+`Reply` makes the answer:
+
+| Constructor                     | Answers                                                               |
+| ------------------------------- | --------------------------------------------------------------------- |
+| `Reply::found(&profile)`        | a profile; `profile` is any `Serialize` written as the profile's JSON |
+| `Reply::not_found()`            | that there is no such player: `Err(ProfileError::NotFound)`           |
+| `Reply::unavailable(reason)`    | none now: `Err(ProfileError::Unavailable(reason))`                    |
+| `Reply::new(kind, payload)`     | a reply of any kind, its payload in the runtime's own encoding        |
+
+`jamfox::Profile` cannot be made, so give `Reply::found` the profile as JSON, such as
+`&serde_json::json!({ "handle": "ada" })`, or a struct of your own deriving `Serialize` with a
+`handle` field. A profile without a `handle` reaches the actor as `Unavailable`. The platform
+guarantees a handle's shape ([Asking the platform](/platform/#profile)); a test may give any.
+
+## store, assets and encoded_size
+
+```rust ignore
+pub fn store() -> Store;
+pub fn assets(actor_type: &str);
+pub fn encoded_size(value: &impl Serialize) -> usize;
+```
+
+`store()` is a `Store` over the test's own store, for testing code that takes a `&Store` or a
+`&mut Store`. It is empty when the test begins, and every `Store` a test makes is the same one.
+
+`assets(type)` mounts the assets of that actor type at the test's `/`, as every actor of the type
+has them, so `std::fs::read_to_string("/intro.txt")` reads what an actor would. A test sees no
+assets until it names a type, and naming another replaces the first. It panics for a type the game
+lacks.
+
+`encoded_size(&value)` is how many bytes `value` takes as the store writes it, which is what the
+store's 4 KiB limit for a row bounds. Test the largest state a `Snapshot` actor can reach, and the
+largest row, against it. It works in any test, even a plain `cargo test`, and panics for a value
+that cannot be written.
+
+```rust no_run test_harness
+use jamfox::PlayerId;
+use serde::Serialize;
+
+#[derive(Serialize)]
+struct Seat {
+    player: PlayerId,
+    score: u32,
+}
+
+#[derive(Serialize)]
+struct Table {
+    seats: Vec<Seat>,
+}
+
+#[test]
+fn a_full_table_fits_in_one_row() {
+    let seats = (0..8)
+        .map(|n| Seat { player: "x".repeat(64).parse().unwrap(), score: u32::MAX - n })
+        .collect();
+    assert!(jamfox::test::encoded_size(&Table { seats }) < 4096);
+}
+
+#[test]
+fn the_test_store_reads_back_what_it_wrote() {
+    let mut store = jamfox::test::store();
+    store.set("scores", "ada", &3u32).unwrap();
+    assert_eq!(store.get::<u32>("scores", "ada"), Ok(Some(3)));
+}
+```
+
+## The actor the worked tests drive
+
+The tests below drive this actor type, `counter`, one actor that every player shares:
+
+```rust no_run
+use std::time::Duration;
+
+use jamfox::{
+    Actor, Ctx, Error, Main, Next, Pending, PlayerId, Refusal, Setup, Snapshot, Timer, within,
+};
+use serde::{Deserialize, Serialize};
+
+jamfox::actor_types! { Counter = "counter": jamfox::Nothing, key Main; }
+
+// Serialize too, so that its tests can send it.
+#[derive(Serialize, Deserialize)]
+enum Command {
+    /// Adds `by`, from 1 to 10, and tells everyone.
+    Increment { by: i64 },
+    /// Tells everyone the value again, `after_secs` from now.
+    Remind { after_secs: u64 },
+    /// Keeps a note. The state is one row of at most 4 KiB, so a note too long crashes the save.
+    Note { text: String },
+}
+
+// Deserialize too, so that its tests can read it.
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct Value {
+    value: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct Reminder {
+    value: i64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Count {
+    value: i64,
+    notes: Vec<String>,
+}
+
+impl Actor for Count {
+    type Command = Command;
+    type Type = Counter;
+    type Persistence = Snapshot;
+
+    fn start(_: &mut Setup, _: Main) -> Result<Self, Error> {
+        Ok(Count::default())
+    }
+
+    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
+        ctx.send(&player, Value { value: self.value }).expect("a number is never too big");
+    }
+
+    fn on_command(state: Pending<'_, Self>, _: PlayerId, command: Command) -> Result<(), Refusal> {
+        match command {
+            Command::Increment { by } => {
+                let state = state.check(within("Increment.by", by, 1..=10))?;
+                let (count, ctx) = state.accept();
+                count.value += by;
+                ctx.send_all(Value { value: count.value }).expect("a number is never too big");
+            }
+            Command::Remind { after_secs } => {
+                let (_, ctx) = state.accept();
+                let at = ctx.now() + Duration::from_secs(after_secs);
+                ctx.set_timer("remind", at);
+            }
+            Command::Note { text } => state.accept().0.notes.push(text),
+        }
+        Ok(())
+    }
+
+    fn on_timer(&mut self, ctx: &mut Ctx, _timer: Timer) -> Next {
+        if let Err(misuse) = ctx.send_all(Reminder { value: self.value }) {
+            eprintln!("{misuse}");
+        }
+        Next::Done
+    }
+}
+
+fn main() {
+    jamfox::run::<Count>()
+}
+```
+
+In the counter's own crate, `src/main.rs` would end with `#[cfg(test)] mod tests;`, and each test
+below would be in `src/tests.rs`, with `use super::*;` in place of its own declarations.
+
+## A command and what players receive
+
+```rust no_run test_harness
+use jamfox::test::World;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize)]
+enum Command {
+    Increment { by: i64 },
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+struct Value {
+    value: i64,
+}
+
+#[test]
+fn an_increment_reaches_every_player() {
+    let world = World::new();
+    let counter = world.actor("counter", "main");
+    let alice = counter.connect("alice");
+    let bob = counter.connect("bob");
+    // What on_connect sent each of them.
+    assert_eq!(alice.received()[0].read::<Value>(), Value { value: 0 });
+    bob.received();
+
+    let replies = alice.send(&Command::Increment { by: 3 }).expect("the command got through");
+    assert_eq!(replies.refusal::<String>(), None);
+
+    for player in [&alice, &bob] {
+        let messages = player.received();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].kind(), "Value");
+        // As a page reads it.
+        assert_eq!(messages[0].read::<serde_json::Value>(), serde_json::json!({ "value": 3 }));
+    }
+}
+```
+
+## A refusal
+
+```rust no_run test_harness
+use jamfox::test::World;
+use serde::Serialize;
+
+#[derive(Serialize)]
+enum Command {
+    Increment { by: i64 },
+}
+
+#[test]
+fn an_increment_out_of_range_is_refused_and_changes_nothing() {
+    let world = World::new();
+    let alice = world.actor("counter", "main").connect("alice");
+    alice.received();
+
+    let replies = alice.send(&Command::Increment { by: 11 }).expect("the command got through");
+    assert_eq!(
+        replies.refusal::<String>().as_deref(),
+        Some("Increment.by is 11, above its maximum of 10")
+    );
+    // A refusal is a reply to the command, not a message: nothing else reached alice.
+    assert!(alice.received().is_empty());
+}
+```
+
+## A restart
+
+```rust no_run test_harness
+use jamfox::test::World;
+use serde::Serialize;
+
+#[derive(Serialize)]
+enum Command {
+    Increment { by: i64 },
+}
+
+#[test]
+fn the_value_survives_a_new_instance() {
+    let world = World::new();
+    let counter = world.actor("counter", "main");
+    let alice = counter.connect("alice");
+    alice.send(&Command::Increment { by: 2 }).unwrap();
+
+    // The next event starts a new instance from what was saved, so state kept only in memory
+    // would be lost here.
+    counter.evict();
+    alice.send(&Command::Increment { by: 5 }).unwrap();
+
+    let last = alice.received().pop().expect("a value was sent");
+    assert_eq!(last.read::<serde_json::Value>()["value"], 7);
+}
+```
+
+A thorough test evicts after every step, and checks that each player is told exactly what they
+would have been told without it.
+
+## A timer firing
+
+```rust no_run test_harness
+use std::time::Duration;
+
+use jamfox::test::{World, advance};
+use serde::Serialize;
+
+#[derive(Serialize)]
+enum Command {
+    Remind { after_secs: u64 },
+}
+
+#[test]
+fn a_reminder_comes_when_its_time_has_passed() {
+    let world = World::new();
+    let alice = world.actor("counter", "main").connect("alice");
+    alice.received();
+    alice.send(&Command::Remind { after_secs: 60 }).unwrap();
+
+    advance(Duration::from_secs(59));
+    assert!(alice.received().is_empty(), "too early");
+    advance(Duration::from_secs(1));
+    let kinds: Vec<String> = alice.received().iter().map(|m| m.kind().to_owned()).collect();
+    assert_eq!(kinds, ["Reminder"]);
+}
+```
+
+## Two actor types exchanging a message
+
+This drives the SDK's [example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.2.0/example): a
+player's `Open` to the lobby makes the lobby send the table `Opened`, and the table then welcomes
+whoever connects with who opened it. The table's command is declared beside `actor_types!`, so
+that the lobby's tests can send it.
+
+```rust no_run test_harness
+use std::time::Duration;
+
+use jamfox::test::{Undelivered, World};
+use serde::Serialize;
+use serde_json::json;
+
+/// The lobby's command, as the lobby's own crate declares it.
+#[derive(Serialize)]
+enum Command {
+    Open { table: u32 },
+}
+
+/// The table's command, from the crate both name.
+#[derive(Serialize)]
+enum TableCommand {
+    Close,
+}
+
+/// Lets the messages between actors that the last call sent arrive, and their answers.
+fn settle() {
+    jamfox::test::advance(Duration::from_millis(1));
+}
+
+#[test]
+fn a_table_opened_from_the_lobby_knows_who_opened_it() {
+    let world = World::new();
+    let lobby = world.actor("lobby", "main");
+    let alice = lobby.connect("alice");
+    alice.send(&Command::Open { table: 7 }).expect("the lobby takes it");
+    // The lobby's Opened reaches table.7 only once the clock has moved on.
+    settle();
+
+    let bob = world.actor("table", "7").connect("bob");
+    let welcome = bob.received().into_iter().find(|m| m.kind() == "Welcome").expect("welcomed");
+    assert_eq!(welcome.read::<serde_json::Value>(), json!({ "key": 7, "opened_by": "alice" }));
+
+    // Closing the table tells the lobby, which lists it no longer, and ends the table.
+    bob.send(&TableCommand::Close).expect("the table takes it");
+    settle();
+    let lists: Vec<serde_json::Value> = alice
+        .received()
+        .iter()
+        .filter(|m| m.kind() == "Tables")
+        .map(|m| m.read())
+        .collect();
+    assert_eq!(lists.last(), Some(&json!({ "tables": [] })));
+    assert!(matches!(bob.send(&TableCommand::Close), Err(Undelivered::Ended)));
+}
+```
+
+Without the first `settle()`, bob connects before the lobby's message has been handed over, and
+the test does not find the welcome it expects.
+
+## A crash expected
+
+```rust no_run test_harness
+use jamfox::test::{Undelivered, World, allow_crashes};
+use serde::Serialize;
+
+#[derive(Serialize)]
+enum Command {
+    Increment { by: i64 },
+    Note { text: String },
+}
+
+#[test]
+fn a_note_too_long_to_save_is_dropped_and_the_counter_carries_on() {
+    let world = World::new();
+    let alice = world.actor("counter", "main").connect("alice");
+
+    // The state is one row of at most 4 KiB, so its save panics, which crashes the quantum.
+    let note = Command::Note { text: "x".repeat(5000) };
+    let (sent, crashes) = allow_crashes(|| alice.send(&note));
+    assert!(matches!(sent, Err(Undelivered::Failed)), "{sent:?}");
+    assert_eq!(crashes.len(), 1);
+    assert!(crashes[0].actor.ends_with("counter.main"), "{}", crashes[0].actor);
+
+    // The crash dropped the note alone: the actor carries on from its last commit.
+    let replies = alice.send(&Command::Increment { by: 1 }).unwrap();
+    assert_eq!(replies.refusal::<String>(), None);
+}
+```
+
+## Answering a profile
+
+This drives the room on [Asking the platform](/platform/#keeping-handles-in-state), which asks for
+each arriving player's handle and sends everyone the names.
+
+```rust no_run test_harness
+use jamfox::test::{Reply, World, reply, requests};
+use serde_json::json;
+
+#[test]
+fn a_players_handle_replaces_their_id() {
+    let world = World::new();
+    let ada = world.actor("room", "main").connect("ada");
+    assert_eq!(ada.received()[0].read::<serde_json::Value>(), json!({ "names": { "ada": "ada" } }));
+
+    let asked = requests();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].player().as_deref(), Some("ada"));
+    reply(&asked[0], Reply::found(&json!({ "handle": "ada-l" })));
+
+    // on_profile ran before reply returned.
+    assert_eq!(ada.received()[0].read::<serde_json::Value>(), json!({ "names": { "ada": "ada-l" } }));
+}
+```
+
+## What a test cannot do
+
+- **Send an actor a message as another actor.** A test acts as players and as the platform only:
+  it reaches an actor by commands, connects and disconnects, the clock and answers to requests. To
+  test what an actor does with a message, drive the actor that sends it.
+- **Read an actor's store or state.** A test sees what the actor sends its players. `store()` is the
+  test's own store, not an actor's.
+- **Run `#[should_panic]` tests**, which `jamfox test` reports as ignored and never runs.
+- **Sleep, start threads or reach the network**, as an actor cannot
+  ([Testing a game: The sandbox](https://docs.jamfox.com/guides/testing/#the-sandbox)).
+- **Move the clock back.** It only goes forward, with `advance`.
