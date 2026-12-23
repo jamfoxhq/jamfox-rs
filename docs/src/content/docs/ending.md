@@ -70,9 +70,12 @@ fn main() {
 ```
 
 What it sent before ending is still delivered. A page's stub to it closes for good, saying
-`this actor has ended`; in a test, the player's next `send` returns `Err(Undelivered::Ended)`. Once
-it has been deleted, anything that reaches its key makes a fresh actor, whose `start` finds an
-empty store.
+`this actor has ended`; in a test, the player's next `send` returns `Err(Undelivered::Ended)`. It
+is deleted once everything it sent has been answered, and after that anything that reaches its key
+makes a fresh actor, whose `start` finds an empty store. A page that held a stub to the actor when
+it ended cannot open its key again while that page stays loaded: each later open ends at once,
+saying the same. Other pages reach the fresh actor. In a test, the fresh actor can take a moment of
+the test's clock to appear ([Testing: Undelivered](/testing/#undelivered)).
 
 `end` is on `Setup` too: a `start` or `resume` that calls it ends the actor in its start's commit.
 

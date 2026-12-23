@@ -176,6 +176,10 @@ has run.
 | `Failed`              | the receiver crashed on it alone, or failed to start ten times in a row                       |
 | `Undelivered(String)` | a reason a newer runtime gives that this build does not know, in the runtime's word for it    |
 
+A receiver that cannot start is tried again with growing waits, so `Failed` for that reason comes
+some four minutes after the message was sent: in a test, its sender hears of it only once the
+clock has moved that far, inside `allow_crashes`, since each failed start is a crash.
+
 `Unhandled` is `#[non_exhaustive]`, so a `match` on it needs an arm for the rest. The guide's table
 says the same from the platform's side
 ([Actors and worlds](https://docs.jamfox.com/concepts/actors-and-worlds/#messages-between-actors)).
@@ -219,6 +223,9 @@ fn not_opened(ctx: &mut Ctx, to: Stub, kind: &str, why: Unhandled) {
 
 ## In tests
 
-In a test world, a message from one actor to another is handed over only once the test's clock has
-moved on from the instant it was sent. Advance the clock a little after the command that sends it,
-or the receiver has not heard it yet ([Testing](/testing/#letting-messages-arrive)).
+In a test world, a message from one actor to another is handed to its receiver one nanosecond of
+the test's clock after its sender committed, never at the same instant, and each further hop, an
+answer or a message passed on, takes a nanosecond more. So after the command that sends it, the
+receiver has not heard it until the test advances the clock, and a command sent to the receiver
+meanwhile waits behind the message and makes `send` panic. Advancing a millisecond delivers the
+message and every hop it sets off ([Testing](/testing/#letting-messages-arrive)).

@@ -48,7 +48,8 @@ crate, `use super::*;` gives the test the actor's own types instead.
 | `encoded_size(&value) -> usize`                      | how many bytes a value takes in the store                             |
 
 Every call runs whatever its act leads to at the clock's present instant before it returns. Time
-passes only when the test advances it.
+passes only when the test advances it, and a message from one actor to another always waits for
+the clock to move ([Letting messages arrive](#letting-messages-arrive)).
 
 ## World
 
@@ -78,9 +79,17 @@ pub fn evict(&self);
 ```
 
 `connect` connects `player` to the actor as a page connects: the actor hears them arrive, and what
-it sends them reaches `received()`. `player` is the player's id, any 1 to 64 of `A-Z`, `a-z`,
-`0-9`, `-` and `_`. `connect` panics if the world turns the player away; `try_connect` returns why
-instead. One player may connect to several actors, each `Player` a stub of its own.
+it sends them reaches `received()`. `player` is the player's id. A real one is 1 to 64 of `A-Z`,
+`a-z`, `0-9`, `-` and `_`; a test may use any text of 1 to 64 bytes, and an empty or longer one is
+turned away as `BadId`. `connect` panics if the world turns the player away; `try_connect` returns
+why instead. One player may connect to several actors, each `Player` a stub of its own. Connecting
+a player to an actor they are connected to already panics, saying so; `disconnect` first.
+
+In a test world, `BadId` is the one reason a connect is turned away at once. A connect to an actor
+whose start fails returns a `Player`, and its `send` returns `Err(Undelivered::Broken)` (inside
+`allow_crashes`: outside it, the failed start fails the test at the connect). A connect that would
+make a new actor in a world holding as many actors as it may also returns a `Player`, whose `send`
+then panics as not handled.
 
 `evict` stops the actor's instance, as a crash or an idle release does: its store, its timers and
 its players stay, and the next event starts a new instance from them. Its players should not be
@@ -102,7 +111,14 @@ committed. `command` is a value of the actor's `Command`, written as the SDK wri
 variant's name is the kind and its content the payload. It answers with the replies, which hold
 the refusal if the actor refused, or with why the command never got through. It panics if nothing
 handles the command at the present instant, since whatever holds it up passes only as time does,
-and if `command` is no struct or enum variant.
+and if `command` is no struct or enum variant. The panic says `<kind> from <player> was not handled
+at this instant`. The usual causes:
+
+- the actor has a message from another actor still to be handed over, and the command waits
+  behind it until the clock moves ([Letting messages arrive](#letting-messages-arrive));
+- the actor's key belonged to an actor that ended and has not been deleted yet
+  ([Undelivered](#undelivered));
+- the actor's world was full when the connect would have made it (above).
 
 `received` is every message the actor sent the player since the last call, in order, but for the
 replies `send` answered with. What `on_connect` sent is there as soon as `connect` returns.
@@ -156,8 +172,17 @@ Why a command never got through, or a player was turned away, as a page's client
 `Undelivered` is `#[non_exhaustive]`, so a `match` needs an arm for the rest. It implements
 `std::error::Error`, so `?` passes it on from a test that returns a `Result`.
 
-To connect again to an ended actor's key makes its next life, once the ended one is gone, a moment
-later on the test's clock.
+A test meets `Ended`, `Failed`, `Broken` and `BadId`. The others are what a page's client is told
+in production; a test world does not give them.
+
+An ended actor is deleted once every message it sent has been answered, and only then does its
+key make a fresh actor. One that sent nothing is deleted at once: a player who connects to its key
+straight after the end reaches the fresh actor, whose `on_connect` runs within the `connect`. One
+that sent a message before ending, as a table that tells its lobby it closed does, is deleted
+later: in this release, the key's next actor is made 200 ms after the end on the test's clock.
+Until then a player connected to the key hears nothing, and their `send` panics as not handled. So
+a test that reconnects to an ended actor's key advances the clock a second first, as the SDK's
+[example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.2.0/example) does.
 
 ## Players' ids in a test
 
@@ -187,34 +212,60 @@ runs everything that comes due on the way, in order: timers, and messages betwee
 panics if a quantum on the way crashes outside `allow_crashes`. Sleeping is a crash in a test as it
 is in an actor; move the clock instead.
 
+The clock counts in nanoseconds, and "the next instant" below is one nanosecond later.
+
 What needs the clock to move:
 
-- **A timer**, which fires once the clock reaches its instant; one set for now fires once the clock
-  has moved at all.
-- **A message from one actor to another** (below).
+- **A timer**, which fires once the clock reaches its instant. One set for now, or for the past,
+  fires at the next instant. Each further part of a timer's handler that returns `Next::Again`
+  runs at the instant after the last.
+- **A message from one actor to another**, and the notice that comes back to its sender's
+  `on_unhandled` when it does not run (below).
 
 What does not: a player's `send`, which answers once the actor has handled it; `connect` and what
 `on_connect` sends; `disconnect`; `reply` to a request; `evict`.
 
 ## Letting messages arrive
 
-In a test world, a message from one actor to another is handed over only once the test's clock has
-moved on from the instant it was sent, and its receiver's answer only once the clock has moved
-again. Until then the receiver has not heard it. A test that sends a command whose handler messages
-another actor, then talks to that actor, advances the clock first, or it finds the receiver as it
-was: a room that refuses a player because the lobby's message that opens it has not arrived, say.
+In a test world, a message from one actor to another is handed to its receiver at the instant
+after the one its sender committed at, never at the same instant. So after a command whose handler
+sends a message, the receiver has not heard it until the test advances the clock. Each hop of an
+exchange takes an instant of its own:
 
-One small advance lets a whole exchange settle: each hop is handed over at the clock's next
-instant, and `advance` runs every instant on the way. A millisecond is plenty; it also fires any
-timer due within it.
+| What the test waits for                                              | Instants the clock must move |
+| -------------------------------------------------------------------- | ---------------------------- |
+| one message, to an actor that exists                                 | 1                            |
+| one message that makes its receiver                                  | 1                            |
+| a message and the message its receiver sends back                    | 2                            |
+| a chain of three hops, A to B to C to A                              | 3                            |
+| a message its receiver refuses, and its sender's `on_unhandled`      | 2                            |
+
+`advance` runs every instant on the way, in order, including the hops that what ran then sets
+off. So one call delivers as many hops as it has nanoseconds: `advance(Duration::from_nanos(1))`
+delivers one hop and not its answer, `from_nanos(2)` a round trip, and one millisecond any exchange
+a game makes. Two things one advance does not cover:
+
+- **What is sent at the instant an advance ends.** It is handed over a nanosecond later, so only
+  the next advance delivers it. A timer that fires at the end of `advance(Duration::from_secs(60))`
+  and messages another actor needs another advance before the receiver has heard it.
+- **A command to the receiver meanwhile.** A command sent to an actor that has a message still to
+  be handed over waits behind that message, and `send` panics as not handled at this instant. Send
+  it after the advance.
+
+So a test that sends a command whose handler messages another actor, then talks to that actor,
+advances the clock first. Without it, a table the lobby has just opened is found as it was before
+the lobby's message: connecting to it runs its `on_connect` before the message, and a command to it
+panics.
 
 ```rust ignore
-/// Lets the messages between actors that the last call sent arrive, and their answers.
+/// Hands over the messages between actors that the last call set off, their answers, and any
+/// chain they start, and fires every timer due within the next millisecond.
 fn settle() {
     jamfox::test::advance(std::time::Duration::from_millis(1));
 }
 ```
 
+`settle()` moves the clock a millisecond, so a test that checks times or timers counts it.
 [Two actor types exchanging a message](#two-actor-types-exchanging-a-message) uses it.
 
 ## Expecting a crash
@@ -596,8 +647,9 @@ fn a_table_opened_from_the_lobby_knows_who_opened_it() {
 }
 ```
 
-Without the first `settle()`, bob connects before the lobby's message has been handed over, and
-the test does not find the welcome it expects.
+Without the first `settle()`, bob's connect makes table.7 before the lobby's message has been
+handed over, so the welcome its `on_connect` sends says `"opened_by": null`, and the assertion
+fails. Without the second, the lobby has not heard `Closed`, and its last list still holds table 7.
 
 ## A crash expected
 
