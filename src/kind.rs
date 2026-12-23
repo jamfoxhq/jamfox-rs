@@ -22,7 +22,7 @@ use serde::ser::{
 /// send functions return [`Misuse`] for a longer one, sending nothing.
 // The platform's bound on a page's command, which the browser client keeps too. The runtime does
 // not bound it; the platform drops a larger message to a player, and answers one to an actor
-// `TooBig`. The platform's tests check that every copy agrees.
+// `TooBig`.
 pub const KIND_LIMIT: usize = 256;
 
 /// The largest payload, in bytes, a message to a player or to another actor may carry, 64 KiB: its
