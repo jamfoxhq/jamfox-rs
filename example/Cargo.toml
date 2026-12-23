@@ -12,7 +12,7 @@ publish = false
 
 [workspace.dependencies]
 # A game of your own names the SDK by git URL and tag:
-#   jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.2.1" }
+#   jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.3.0" }
 # The example sits inside the SDK, so it uses the SDK beside it.
 jamfox = { path = ".." }
 tables-types = { path = "types" }
