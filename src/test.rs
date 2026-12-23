@@ -350,17 +350,18 @@ impl Replies {
     }
 }
 
-/// What the runtime answered a test's `send` with: the actor's answer when it has one, and
-/// otherwise why the command never reached the actor. A `jamfox exec` from before answers carries
-/// none, and its `replies` are taken as taken, which is all an actor built with this SDK can be
-/// heard to have done there.
+/// What the runtime answered a test's `send` with: the actor's answer when the command reached it,
+/// and otherwise why it never did.
 #[track_caller]
 fn answered(sent: &Value) -> Result<Replies, Undelivered> {
     let Some(answer) = sent.get("answer") else {
-        if let Some(why) = sent.get("undelivered") {
-            return Err(undelivered(why));
-        }
-        return Ok(Replies { refused: None });
+        let Some(why) = sent.get("undelivered") else {
+            panic!(
+                "jamfox::test: the runtime answered the command with {sent}, which holds neither \
+                 an answer nor why there is none; {DISAGREE}"
+            )
+        };
+        return Err(undelivered(why));
     };
     match answer.get("outcome").and_then(Value::as_str) {
         Some("Taken") => Ok(Replies { refused: None }),
@@ -410,7 +411,10 @@ pub enum Undelivered {
     Failed,
     /// The command reached the actor, which did not run it, and its SDK said why in this sentence:
     /// the game could not read it, a variant its `Command` does not have say, or the actor had
-    /// ended before it was handled. A page's `send` fails with the same sentence.
+    /// ended before it was handled. A page's `send` fails with the same sentence. In production the
+    /// runtime answers so too, saying `the game cannot run just now, so this command did not run`,
+    /// for a command queued for an actor with saved state that has failed to start many times in
+    /// a row; a test world answers [`Undelivered::Broken`] for that actor instead.
     NotRun(String),
     /// The world ended the player's stream for one of theirs that came after.
     Replaced,
@@ -619,26 +623,33 @@ mod tests {
         use super::{Undelivered, answered};
         use serde_json::json;
 
-        let taken = answered(&json!({ "replies": [], "answer": { "outcome": "Taken" } })).unwrap();
+        let taken = answered(&json!({ "answer": { "outcome": "Taken" } })).unwrap();
         assert_eq!(taken.refusal::<String>(), None);
         // The string "no", as the SDK writes it.
-        let refused = json!({ "replies": [], "answer": { "outcome": "Refused", "reason": [0xa2, b'n', b'o'] } });
+        let refused = json!({ "answer": { "outcome": "Refused", "reason": [0xa2, b'n', b'o'] } });
         let refused = answered(&refused).unwrap();
         assert_eq!(refused.refusal::<String>().as_deref(), Some("no"));
         let not_run = json!({
-            "undelivered": "Failed",
             "answer": { "outcome": "Failed", "sentence": "this actor has ended: closed" },
         });
         assert_eq!(
             answered(&not_run).unwrap_err(),
             Undelivered::NotRun("this actor has ended: closed".to_owned())
         );
-        let crashed = json!({ "undelivered": "Failed", "answer": { "outcome": "Failed" } });
+        let crashed = json!({ "answer": { "outcome": "Failed" } });
         assert_eq!(answered(&crashed).unwrap_err(), Undelivered::Failed);
         assert_eq!(
-            answered(&json!({ "undelivered": "Busy" })).unwrap_err(),
-            Undelivered::Busy
+            answered(&json!({ "undelivered": "Broken" })).unwrap_err(),
+            Undelivered::Broken
         );
+    }
+
+    /// An answer with neither the actor's answer nor why there is none is the runtime and the SDK
+    /// disagreeing, not a command taken.
+    #[test]
+    #[should_panic(expected = "holds neither an answer nor why there is none")]
+    fn an_answer_with_neither_panics_saying_the_runtime_disagrees() {
+        let _ = super::answered(&serde_json::json!({}));
     }
 
     #[cfg(not(all(target_arch = "wasm32", target_os = "wasi")))]
