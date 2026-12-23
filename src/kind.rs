@@ -66,11 +66,6 @@ pub(crate) fn message<T: Serialize + ?Sized>(
     if kind.is_empty() {
         return Err(Misuse::EmptyKind);
     }
-    // As a Message type with a variant named Refused fails its actor's start: a client tells a
-    // refusal by its kind.
-    if kind == crate::frame::REFUSED {
-        return Err(Misuse::RefusedKind);
-    }
     // Refused here, where the game's own stack says which send it was, rather than dropped by the
     // server after the commit, where only a log line and a gap in the player's numbers say so.
     if kind.len() > KIND_LIMIT {
@@ -541,9 +536,14 @@ mod tests {
         );
     }
 
+    /// A refusal is an answer to the command, never a message, so `Refused` is a kind like any
+    /// other.
     #[test]
-    fn a_message_named_refused_is_misuse() {
-        assert_eq!(message(&Named("Refused")), Err(Misuse::RefusedKind));
+    fn a_message_named_refused_is_sent_as_any_other() {
+        assert_eq!(
+            message(&Named("Refused")),
+            Ok(("Refused", b"\x80".to_vec()))
+        );
     }
 
     #[test]

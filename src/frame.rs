@@ -15,9 +15,8 @@
 //!
 //! An address is a realm, a slash and a name, split at the first slash: `player/<id>` is a player,
 //! and `jamfox/<service>` one of the runtime's services. `kind` is the word the recipient routes
-//! on. `meta` is bytes a reply carries back as they were: the SDK refuses a command with the
-//! command's own, whatever its length, and asks about a player with the player's id in it, which a
-//! request's meta, at most 256 bytes, always has room for. `payload` is the message itself. A
+//! on. `meta` is bytes a reply carries back as they were: the SDK asks about a player with the
+//! player's id in it, which a request's meta, at most 256 bytes, always has room for. `payload` is the message itself. A
 //! player's is MessagePack, which the runtime carries and never reads; a service's is fields in the
 //! encodings above, back to back, which [`Reader`] reads and [`Payload`] writes. A reader reads
 //! the fields it knows and passes over whatever follows them, which is a field appended by a
@@ -26,15 +25,17 @@
 //!
 //! ```text
 //! jamfox/stubs     sends  Start: list(peers) [text(self)]  Connect: text(peer)
-//!                       Disconnect: text(peer)   Undelivered: text(to) text(why) [text(kind)]
+//!                       Disconnect: text(peer)
+//!                       Undelivered: text(to) text(why) [text(kind)] [bytes(detail)]
 //! jamfox/timers    takes  Set: text(name) u64(at)  Cancel: text(name)
 //!                sends  Fired: text(name) u64(set_for)
+//! jamfox/actor     takes  End   Answer: u64(frame) text(outcome) bytes(bytes)
 //! jamfox/profiles  takes  Lookup: text(player)
 //!                sends  Found: bytes(document)   NotFound   Unavailable: text(reason)
 //! ```
 //!
 //! A field in square brackets was appended during `v0`, so a runtime from before then leaves it
-//! out, and it is read with [`Reader::appended_text`].
+//! out, and it is read with [`Reader::appended_text`] or [`Reader::appended_bytes`].
 //!
 //! The rest of the SDK speaks in [`Message`]s and [`Out`]s, and never sees a length or a buffer.
 
@@ -64,24 +65,37 @@ pub(crate) const STUBS: &str = "stubs";
 pub(crate) const START: &str = "Start";
 pub(crate) const CONNECT: &str = "Connect";
 pub(crate) const DISCONNECT: &str = "Disconnect";
-/// What `jamfox/stubs` says of one of the actor's messages to another actor that will never run:
-/// `text(to) text(why) [text(kind)]`, carrying the message's meta.
+/// What `jamfox/stubs` says of one of the actor's messages to another actor that did not run:
+/// `text(to) text(why) [text(kind)] [bytes(detail)]`, carrying the message's meta. `detail` is
+/// what the receiver gave with its answer: the reason when `why` is [`REFUSED`], the sentence when
+/// it is [`FAILED`].
 pub(crate) const UNDELIVERED: &str = "Undelivered";
 
 /// The service that keeps an actor's timers, the kinds it takes, and the kind it sends when one
 /// falls due.
 pub(crate) const TIMERS: &str = "timers";
-/// The runtime's service an actor ends itself through, and the kind it sends.
+/// The runtime's service an actor ends itself through, and tells what came of a frame of its batch
+/// through, and the kinds it takes.
 pub(crate) const ACTOR_SERVICE: &str = "actor";
 pub(crate) const END: &str = "End";
+/// What came of a player's command or another actor's message, the frame at `frame` of the batch:
+/// `u64(frame) text(outcome) bytes(bytes)`, its outcome [`REFUSED`] or [`FAILED`]. A frame with no
+/// answer was taken.
+pub(crate) const ANSWER: &str = "Answer";
+/// The longest `bytes` an [`ANSWER`] may carry, 4 KiB: the runtime's limit for a stored value,
+/// since it keeps the answer with the command, and it faults an outbox that passes it.
+pub(crate) const ANSWER_LIMIT: usize = 4 * 1024;
 pub(crate) const SET: &str = "Set";
 pub(crate) const CANCEL: &str = "Cancel";
 pub(crate) const FIRED: &str = "Fired";
 
-/// The kind of the message that refuses a player's command, or another actor's message. Its
-/// receiver tells it from any other message by its meta, the refused one's, so the kind only says
-/// what the payload is: the reason.
+/// The outcome of a frame the game's own code refused, its bytes the reason in the SDK's encoding;
+/// and the `why` of an `Undelivered` for one of the actor's messages that its receiver refused.
 pub(crate) const REFUSED: &str = "Refused";
+/// The outcome of a frame that did not run, its bytes a UTF-8 sentence saying why; and the `why` of
+/// an `Undelivered` for a message that did not run, with that sentence, or with none when its
+/// receiver crashed on it.
+pub(crate) const FAILED: &str = "Failed";
 
 /// The longest meta, in bytes, a message to another actor may carry, 256: what
 /// [`Ctx::send_to_with`](crate::Ctx::send_to_with) returns [`Misuse`](crate::Misuse) past, sending
@@ -249,6 +263,12 @@ impl Channel {
         self.handling = index.min(self.batch);
     }
 
+    /// The place in the batch of the frame being handled, from 0, as `wait`'s `done` counts frames:
+    /// what an [`ANSWER`] names it by.
+    pub(crate) fn frame(&self) -> u32 {
+        self.handling
+    }
+
     /// Ends the quantum with `wait(0)`, which commits it, saying the frames of the batch before the
     /// one being handled are done, and returns at the clock's next instant, in a new quantum, with
     /// nothing handed over.
@@ -333,7 +353,9 @@ impl Channel {
         Channel {
             buffers: Buffers::unattached(),
             cursor: 0,
-            batch: 0,
+            // As if a batch of every frame a test hands the handlers were being handled, so that
+            // each is answered at its own place.
+            batch: u32::MAX,
             handling: 0,
         }
     }
@@ -344,6 +366,23 @@ impl Channel {
         let cursor = self.cursor;
         self.buffers.outbox().copy_out(0..cursor)
     }
+}
+
+/// The outbox frame of an [`ANSWER`] for the frame at `frame`, as the SDK writes one, for tests.
+#[cfg(test)]
+pub(crate) fn answer(frame: u64, outcome: &str, bytes: &[u8]) -> Vec<u8> {
+    let payload = Payload::default()
+        .u64(frame)
+        .text(outcome)
+        .bytes(bytes)
+        .into_bytes();
+    Out {
+        to: &[Address::jamfox(ACTOR_SERVICE)],
+        kind: ANSWER,
+        meta: &[],
+        payload: &payload,
+    }
+    .encode()
 }
 
 /// How many bytes an outbox of `cap` bytes that holds `cursor` bytes of frames would have to hold
@@ -500,6 +539,15 @@ impl<'b> Reader<'b> {
             return Ok(None);
         }
         self.text(field).map(Some)
+    }
+
+    /// Bytes appended to a shape after its first fields, as
+    /// [`appended_text`](Reader::appended_text) reads a text.
+    pub(crate) fn appended_bytes(&mut self, field: &str) -> Result<Option<&'b [u8]>, String> {
+        if self.rest.is_empty() {
+            return Ok(None);
+        }
+        self.bytes(field).map(Some)
     }
 
     /// A peer: an address, which is a player's when its realm is `player`, read as their id, and
@@ -982,16 +1030,25 @@ mod tests {
             &[0, 0, 0, 0],
             &[1, 0, 0, 0], &[0x80],
         ].concat());
-        // A refusal carries the command's meta back, and its payload names the command's kind
-        // beside its reason, each as a field of the ABI's. The runtime carries a payload
-        // untouched, which these bytes, no value any SDK writes, show.
+        // A refusal is an answer to jamfox/actor, with no meta, naming the frame by its place in
+        // the batch, a u64, beside the outcome and the reason. The runtime keeps the reason's bytes
+        // untouched, which these, no value any SDK writes, show.
         #[rustfmt::skip]
-        assert_eq!(written(|ctx| ctx.refuse(&player("bo"), "K", &[0, 0, 0, 0x11], &[0xFF, 0x00])), [
-            &[0x37, 0, 0, 0][..],
-            &[1, 0, 0, 0], &[13, 0, 0, 0], &[9, 0, 0, 0], b"player/bo",
-            &[7, 0, 0, 0], b"Refused",
-            &[4, 0, 0, 0], &[0, 0, 0, 0x11],
-            &[11, 0, 0, 0], &[1, 0, 0, 0], b"K", &[2, 0, 0, 0], &[0xFF, 0x00],
+        assert_eq!(written(|ctx| { ctx.dispatching(0x0102); ctx.refuse(&[0xFF, 0x00]) }), [
+            &[0x43, 0, 0, 0][..],
+            &[1, 0, 0, 0], &[16, 0, 0, 0], &[12, 0, 0, 0], b"jamfox/actor",
+            &[6, 0, 0, 0], b"Answer",
+            &[0, 0, 0, 0],
+            &[25, 0, 0, 0], &[2, 1, 0, 0, 0, 0, 0, 0], &[7, 0, 0, 0], b"Refused", &[2, 0, 0, 0], &[0xFF, 0x00],
+        ].concat());
+        // A frame that did not run is answered so too, with a sentence in UTF-8.
+        #[rustfmt::skip]
+        assert_eq!(written(|ctx| ctx.fail("gone")), [
+            &[0x44, 0, 0, 0][..],
+            &[1, 0, 0, 0], &[16, 0, 0, 0], &[12, 0, 0, 0], b"jamfox/actor",
+            &[6, 0, 0, 0], b"Answer",
+            &[0, 0, 0, 0],
+            &[26, 0, 0, 0], &[0; 8], &[6, 0, 0, 0], b"Failed", &[4, 0, 0, 0], b"gone",
         ].concat());
         // A timer set, then taken down. The cancel comes second, since cancelling a timer the
         // batch has not touched reads the store, which only a runtime has.

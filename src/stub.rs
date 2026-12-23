@@ -332,7 +332,8 @@ macro_rules! __actor_type {
 }
 
 /// The [`Message`](ActorType::Message) of an actor type that takes no messages from other actors: an
-/// enum with no variants, so every message is refused, naming none it takes.
+/// enum with no variants, so no message runs: each is answered as one the SDK could not read,
+/// naming none it takes.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nothing {}
 
@@ -343,8 +344,7 @@ pub enum Nothing {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Unhandled {
-    /// The receiver refused it, with this reason, as a player is refused: its `on_message` refused
-    /// it, or its build could not read it, which the SDK refuses with a sentence.
+    /// The receiver's `on_message` refused it, with this reason, as a player's command is refused.
     Refused(Reason),
     /// The game has no actor of the type it was sent to.
     NoSuchActor,
@@ -360,6 +360,10 @@ pub enum Unhandled {
     Failed,
     /// Its receiver was never made, its world holding as many actors as a world may.
     TooManyActors,
+    /// The receiver's SDK did not run it, and said why in this sentence: its build could not read
+    /// it, a variant the receiver's `Message` does not have say, or the receiver had ended before
+    /// it was handled.
+    NotRun(String),
     /// It will never be delivered, for a reason a newer runtime gives that this build does not
     /// know: the runtime's word for it.
     Undelivered(String),
@@ -373,6 +377,7 @@ impl fmt::Display for Unhandled {
             Unhandled::TooBig => f.write_str("it is larger than a message may be"),
             Unhandled::Failed => f.write_str("the receiver crashed on it, or could not start"),
             Unhandled::TooManyActors => f.write_str("its world holds as many actors as it may"),
+            Unhandled::NotRun(why) => write!(f, "not run: {why}"),
             Unhandled::Undelivered(why) => write!(f, "undelivered: {why}"),
         }
     }

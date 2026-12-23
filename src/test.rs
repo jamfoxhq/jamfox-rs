@@ -123,7 +123,7 @@ pub fn encoded_size(value: &impl Serialize) -> usize {
 
 /// Runs `calls`, in which a quantum that crashes, in any world of the test's, fails nothing, and
 /// answers what it answered and every crash it ran: in it, the worlds do what they do in production,
-/// refusing a command whose quantum crashed alone and trying a timer's firing again later. A crash
+/// failing a command whose quantum crashed alone and trying a timer's firing again later. A crash
 /// after it ends, a firing's next try say, fails the test as any other, so a test of how a game
 /// recovers advances the clock inside it.
 #[track_caller]
@@ -246,10 +246,13 @@ pub struct Player {
 }
 
 impl Player {
-    /// Sends `command` as the player's page would, and answers once the actor has handled it, with
-    /// what it replied, the messages that carry the command's meta, or with why the command never
-    /// got through, as a page's `send` rejects. An actor built with this SDK replies only to refuse:
-    /// what it sends with `ctx.send` reaches [`Player::received`]. `command` is a variant of the
+    /// Sends `command` as the player's page would, and answers once the actor has answered it, as a
+    /// page's `send` settles: with [`Replies`], which say whether the game refused it and why, when
+    /// the actor took or refused it; or with why it did not run, [`Undelivered::NotRun`] with the
+    /// SDK's sentence when the actor could not read it or had ended, and the rest when it never
+    /// got to the actor. What the actor sends with `ctx.send` reaches [`Player::received`]. The same
+    /// command sent again, after a reconnection say, is answered the same, so the answer is the
+    /// actor's whatever happens to the connection. `command` is a variant of the
     /// actor's `Command`, written as the SDK writes a message: the variant's name is the kind, and
     /// its content the payload. A test sends to an actor of another crate with that crate's
     /// `Command`, which therefore lives where both crates can name it, beside the actor types. It
@@ -267,14 +270,10 @@ impl Player {
             "kind": kind,
             "payload": payload,
         }));
-        if let Some(why) = sent.get("undelivered") {
-            return Err(undelivered(why));
-        }
-        Ok(Replies(field(&sent, "replies")))
+        answered(&sent)
     }
 
-    /// The messages that reached the player since the last read, but for replies to commands
-    /// [`Player::send`] answered with.
+    /// The messages that reached the player since the last read.
     #[track_caller]
     pub fn received(&self) -> Vec<Message> {
         let read = call(json!({
@@ -327,32 +326,67 @@ impl Message {
     }
 }
 
-/// What an actor replied to a command, from the commit that handled it.
+/// What the actor answered a command it ran: that it took it, or that the game's own code refused
+/// it, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Replies(Vec<Message>);
+pub struct Replies {
+    /// The reason, in the SDK's encoding, when the game refused the command.
+    refused: Option<crate::Reason>,
+}
 
 impl Replies {
-    pub fn messages(&self) -> &[Message] {
-        &self.0
-    }
-
-    /// The reason the game refused the command, if it did, read as a `T`: the reason in the reply
-    /// of kind `Refused` an actor built with the SDK sends, a `String` for a sentence, the SDK's
-    /// own among them, or the type the game refused with. It panics if the reason is no `T`, or
-    /// the reply is no refusal an SDK writes.
+    /// The reason the game refused the command, if it did, read as a `T`: a `String` for a
+    /// sentence, or the type the game refused with. `None` when the actor took the command. It
+    /// panics if the reason is no `T`.
     #[track_caller]
     pub fn refusal<T: DeserializeOwned>(&self) -> Option<T> {
-        let refused = self.0.iter().find(|message| message.kind == "Refused")?;
-        let (kind, reason) = crate::command::refused(&refused.payload).unwrap_or_else(|| {
-            panic!("jamfox::test: the reply of kind Refused is not a refusal's kind and reason")
-        });
-        let reason = crate::Reason::new(reason);
+        let reason = self.refused.as_ref()?;
         Some(reason.read().unwrap_or_else(|why| {
             panic!(
-                "jamfox::test: the {kind} was refused for {reason}, which is not the type asked \
+                "jamfox::test: the command was refused for {reason}, which is not the type asked \
                  for: {why}"
             )
         }))
+    }
+}
+
+/// What the runtime answered a test's `send` with: the actor's answer when it has one, and
+/// otherwise why the command never reached the actor. A `jamfox exec` from before answers carries
+/// none, and its `replies` are taken as taken, which is all an actor built with this SDK can be
+/// heard to have done there.
+#[track_caller]
+fn answered(sent: &Value) -> Result<Replies, Undelivered> {
+    let Some(answer) = sent.get("answer") else {
+        if let Some(why) = sent.get("undelivered") {
+            return Err(undelivered(why));
+        }
+        return Ok(Replies { refused: None });
+    };
+    match answer.get("outcome").and_then(Value::as_str) {
+        Some("Taken") => Ok(Replies { refused: None }),
+        Some("Refused") => {
+            let reason: Vec<u8> = field(answer, "reason");
+            Ok(Replies {
+                refused: Some(crate::Reason::new(reason)),
+            })
+        }
+        Some("Failed") => match answer.get("sentence") {
+            Some(sentence) => {
+                let Some(sentence) = sentence.as_str() else {
+                    panic!(
+                        "jamfox::test: the runtime answered a failure with {sentence}, which is \
+                         not a sentence; {DISAGREE}"
+                    )
+                };
+                Err(Undelivered::NotRun(sentence.to_owned()))
+            }
+            // A crash dropped it.
+            None => Err(Undelivered::Failed),
+        },
+        _ => panic!(
+            "jamfox::test: the runtime answered the command with {answer}, which this build does \
+             not know; {DISAGREE}"
+        ),
     }
 }
 
@@ -374,6 +408,10 @@ pub enum Undelivered {
     /// The command's quantum crashed with it alone, so it was dropped, inside
     /// [`allow_crashes`].
     Failed,
+    /// The command reached the actor, which did not run it, and its SDK said why in this sentence:
+    /// the game could not read it, a variant its `Command` does not have say, or the actor had
+    /// ended before it was handled. A page's `send` fails with the same sentence.
+    NotRun(String),
     /// The world ended the player's stream for one of theirs that came after.
     Replaced,
     /// A player's id the runtime does not take.
@@ -389,7 +427,10 @@ pub enum Undelivered {
 
 impl fmt::Display for Undelivered {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the command never got through: {self:?}")
+        match self {
+            Undelivered::NotRun(sentence) => write!(f, "the command did not run: {sentence}"),
+            _ => write!(f, "the command never got through: {self:?}"),
+        }
     }
 }
 
@@ -567,6 +608,36 @@ mod tests {
         assert_eq!(
             undelivered(&json!("Evaporated")),
             Undelivered::Other("Evaporated".to_owned())
+        );
+    }
+
+    /// Each answer the runtime gives a test's `send` reads as the page's `send` would settle: taken,
+    /// refused with the reason, did not run with the SDK's sentence, or crashed; and one with no
+    /// answer as what never reached the actor.
+    #[test]
+    fn every_answer_reads_as_a_page_hears_it() {
+        use super::{Undelivered, answered};
+        use serde_json::json;
+
+        let taken = answered(&json!({ "replies": [], "answer": { "outcome": "Taken" } })).unwrap();
+        assert_eq!(taken.refusal::<String>(), None);
+        // The string "no", as the SDK writes it.
+        let refused = json!({ "replies": [], "answer": { "outcome": "Refused", "reason": [0xa2, b'n', b'o'] } });
+        let refused = answered(&refused).unwrap();
+        assert_eq!(refused.refusal::<String>().as_deref(), Some("no"));
+        let not_run = json!({
+            "undelivered": "Failed",
+            "answer": { "outcome": "Failed", "sentence": "this actor has ended: closed" },
+        });
+        assert_eq!(
+            answered(&not_run).unwrap_err(),
+            Undelivered::NotRun("this actor has ended: closed".to_owned())
+        );
+        let crashed = json!({ "undelivered": "Failed", "answer": { "outcome": "Failed" } });
+        assert_eq!(answered(&crashed).unwrap_err(), Undelivered::Failed);
+        assert_eq!(
+            answered(&json!({ "undelivered": "Busy" })).unwrap_err(),
+            Undelivered::Busy
         );
     }
 

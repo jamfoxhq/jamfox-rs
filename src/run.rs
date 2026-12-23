@@ -4,13 +4,13 @@
 use std::fmt::Display;
 
 use crate::frame::{
-    ACTOR, CONNECT, Channel, DISCONNECT, FIRED, JAMFOX, Message, PLAYER, REBUILD, REFUSED, Reader,
-    START, STUBS, TIMERS, UNDELIVERED,
+    ACTOR, ACTOR_SERVICE, CONNECT, Channel, DISCONNECT, FAILED, FIRED, JAMFOX, Message, PLAYER,
+    REBUILD, REFUSED, Reader, START, STUBS, TIMERS, UNDELIVERED,
 };
 use crate::persistence::Keep;
 use crate::{
     Actor, ActorType, Ctx, Decline, Pending, PlayerId, Reason, Setup, Stub, Timer, Unhandled,
-    command, encoding, profiles,
+    command, profiles,
 };
 
 /// Runs `A` for as long as the instance lives. `main` calls it and does nothing else.
@@ -30,17 +30,12 @@ pub fn run<A: Actor>() -> ! {
         )
     };
     // Before anything reaches the runtime, so that a game that could never read a command fails
-    // its start saying why, rather than refusing every command it is sent.
+    // its start saying why, rather than failing every command it is sent.
     if let Err(advice) = command::shape::<A::Command>() {
         fail_start(advice);
     }
-    match command::shape::<MessageOf<A>>() {
-        Err(advice) => fail_start(advice.replace("Command", "Message")),
-        Ok(variants) if variants.contains(&REFUSED) => fail_start(
-            "the Message type has a variant named Refused, which is the kind a refusal comes back \
-             as; rename it",
-        ),
-        Ok(_) => {}
+    if let Err(advice) = command::shape::<MessageOf<A>>() {
+        fail_start(advice.replace("Command", "Message"));
     }
     let (channel, start) = Channel::open();
     if let Err(why) = own_type::<A>(&start.me) {
@@ -136,32 +131,28 @@ fn own_key<A: Actor>(address: &str) -> Result<<A::Type as ActorType>::Key, Strin
 /// What an actor that is no actor of its type does in place of its game, `why` being why: one whose
 /// key its type does not read, which a page made by naming a key its type would never write, say,
 /// or one whose start [declined](Decline) its key. It ends at once, in its start, so that its key
-/// holds no place in its world, and refuses whatever was queued for it with why, its handlers never
-/// run. Nothing new reaches an actor that has ended.
+/// holds no place in its world, and answers whatever command or message was queued for it as one
+/// that did not run, saying that the actor has ended and why, its handlers never run. Nothing new
+/// reaches an actor that has ended.
 ///
 /// What a declining start pushed before it declined, a timer it set say, is taken back first, so
 /// that the end is all the start's commit sends. Its store writes are not: each reached the runtime
 /// as it was made, so they commit with the end, and go when the ended actor is deleted.
 fn end_at_once(setup: Setup, why: &str) -> ! {
     eprintln!("jamfox: {why}, so the actor ends");
-    let reason = encoding::sentence(why);
+    let sentence = format!("this actor has ended: {why}");
     let mut ctx: Ctx = setup.into_kind();
     ctx.discard();
     ctx.end();
     loop {
-        for message in ctx.next(u32::MAX).into_iter().flatten() {
-            match message.from.split_once('/') {
-                Some((PLAYER, id)) => {
-                    if let Some(player) = PlayerId::new(id.to_owned()) {
-                        ctx.refuse(&player, &message.kind, &message.meta, &reason);
-                    }
-                }
-                Some((ACTOR, _)) => {
-                    if let Some(from) = Stub::at(&message.from) {
-                        ctx.refuse_message(&from, &message.kind, &message.meta, &reason);
-                    }
-                }
-                _ => {}
+        for (index, message) in ctx.next(u32::MAX).into_iter().enumerate() {
+            // A player's command and another actor's message are the frames an answer is for,
+            // whoever sent them, and every other frame is passed over.
+            if let Ok(message) = message
+                && let Some((PLAYER | ACTOR, _)) = message.from.split_once('/')
+            {
+                ctx.dispatching(index);
+                ctx.fail(&sentence);
             }
         }
     }
@@ -185,6 +176,7 @@ fn dispatch<A: Actor>(
         Some((JAMFOX, STUBS)) => from_stubs(state, ctx, &message),
         Some((JAMFOX, TIMERS)) => from_timers(state, ctx, kept, &message),
         Some((JAMFOX, profiles::SERVICE)) => from_profiles(state, ctx, &message),
+        Some((JAMFOX, ACTOR_SERVICE)) => from_actor_service(&message),
         Some((JAMFOX, _)) => disagree(format_args!(
             "a message came from {:?}, a service this build takes nothing from",
             message.from
@@ -202,10 +194,9 @@ fn dispatch<A: Actor>(
     }
 }
 
-/// A command from the player whose id is `id`: decoded, then accepted or refused by the actor, or
-/// refused by the SDK when it does not decode. A refusal goes back to the player with the
-/// command's meta, whatever its length: the runtime bounds only a request's meta, and a refusal is
-/// a message to a player.
+/// A command from the player whose id is `id`: decoded, then accepted or refused by the actor; or,
+/// when it does not decode, answered as one that did not run, with a sentence saying why, and the
+/// batch goes on.
 fn from_player<A: Actor>(state: &mut A, ctx: &mut Ctx, id: &str, message: &Message) {
     let Some(player) = PlayerId::new(id.to_owned()) else {
         return disagree(format_args!(
@@ -216,22 +207,19 @@ fn from_player<A: Actor>(state: &mut A, ctx: &mut Ctx, id: &str, message: &Messa
     };
 
     ctx.handling(message.at);
-    let refused = match command::decode::<A::Command>(&message.kind, &message.payload) {
-        Ok(command) => A::on_command(Pending::new(state, ctx), player.clone(), command)
-            .err()
-            .map(|refusal| refusal.reason),
-        // The SDK's own refusals are sentences, which a page reads as it reads any reason that is
-        // a string.
-        Err(sentence) => Some(encoding::sentence(&sentence)),
-    };
-    if let Some(reason) = refused {
-        ctx.refuse(&player, &message.kind, &message.meta, &reason);
+    match command::decode::<A::Command>(&message.kind, &message.payload) {
+        Ok(command) => {
+            if let Err(refusal) = A::on_command(Pending::new(state, ctx), player, command) {
+                ctx.refuse(&refusal.reason);
+            }
+        }
+        // Not the game's refusal: its code never saw the command.
+        Err(why) => ctx.fail(&format!("the game could not read this command: {why}")),
     }
 }
 
-/// A message from another actor: decoded, then taken or refused by the actor, or refused by the
-/// SDK when it does not decode, as a command is; or the refusal of one of this actor's, which
-/// reaches `on_unhandled`.
+/// A message from another actor: decoded, then taken or refused by the actor, or answered as one
+/// that did not run when it does not decode, as a command is.
 fn from_actor<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
     let Some(from) = Stub::at(&message.from) else {
         return disagree(format_args!(
@@ -240,27 +228,37 @@ fn from_actor<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
         ));
     };
     ctx.handling(message.at);
-    if message.kind == REFUSED {
-        // Every SDK writes a refusal so, as the `jamfox:v0` contract says; a payload that is none
-        // is from an actor that keeps to no SDK, and says nothing this build can hand on.
-        let Some((kind, reason)) = command::refused(&message.payload) else {
-            return eprintln!(
-                "jamfox: a Refused from {from} is not a refusal's kind and reason, so it was skipped"
-            );
-        };
-        let why = Unhandled::Refused(Reason::new(reason));
-        return state.on_unhandled(ctx, from, &kind, &message.meta, why);
-    }
-    let refused = match command::decode::<MessageOf<A>>(&message.kind, &message.payload) {
-        Ok(decoded) => A::on_message(Pending::new(state, ctx), from.clone(), decoded)
-            .err()
-            .map(|refusal| refusal.reason),
-        Err(sentence) => Some(encoding::sentence(&sentence.replace("command", "message"))),
-    };
-    if let Some(reason) = refused {
-        ctx.refuse_message(&from, &message.kind, &message.meta, &reason);
+    match command::decode::<MessageOf<A>>(&message.kind, &message.payload) {
+        Ok(decoded) => {
+            if let Err(refusal) = A::on_message(Pending::new(state, ctx), from, decoded) {
+                ctx.refuse(&refusal.reason);
+            }
+        }
+        Err(why) => ctx.fail(&format!(
+            "the game could not read this message: {}",
+            why.replace("command", "message")
+        )),
     }
 }
+
+/// A message from `jamfox/actor`, which replies to nothing this build sends it: a runtime that
+/// knows `End` and not `Answer` takes an answer for a request of a kind it does not know, and
+/// replies `Unavailable` a batch later. Every refusal and failure would then reach its sender as
+/// taken, so the actor crashes, saying to update the `jamfox` command, rather than carry on as if
+/// its answers had been heard. The answer that met the old runtime first was already taken.
+fn from_actor_service(message: &Message) {
+    if message.kind == crate::profiles::UNAVAILABLE {
+        eprintln!("jamfox: {OLD_RUNTIME}");
+        std::process::abort();
+    }
+    unknown(&message.kind, &message.from);
+}
+
+/// What an actor built with this SDK says on a runtime from before `Answer`, and what to do.
+const OLD_RUNTIME: &str = "the runtime running this actor is older than its SDK: it does not know \
+     Answer, the message the SDK tells it what came of a command with, so a command this actor \
+     refused or could not run was taken as handled; update the jamfox command to its latest \
+     release";
 
 /// An `Undelivered` from `jamfox/stubs`: one of this actor's messages will never be delivered,
 /// which reaches `on_unhandled`.
@@ -269,23 +267,30 @@ fn undelivered<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
     let read = (|| {
         let to = fields.text("receiver")?;
         let why = fields.text("reason")?;
-        // Appended to the notice in v0, so a runtime from before then leaves it out.
+        // Each appended to the notice in v0, so a runtime from before then leaves it out.
         let kind = fields.appended_text("kind")?.unwrap_or_default();
-        Ok::<_, String>((to, why, kind))
+        let detail = fields.appended_bytes("detail")?;
+        Ok::<_, String>((to, why, kind, detail))
     })();
-    let (to, why, kind) = match read {
+    let (to, why, kind, detail) = match read {
         Ok(read) => read,
         Err(why) => return unreadable(message, why),
     };
     let Some(to) = Stub::at(to) else {
         return unreadable(message, format!("its receiver {to:?} names no actor"));
     };
-    let why = match why {
-        "NoSuchActor" => Unhandled::NoSuchActor,
-        "TooManyActors" => Unhandled::TooManyActors,
-        "TooBig" => Unhandled::TooBig,
-        "Failed" => Unhandled::Failed,
-        other => Unhandled::Undelivered(other.to_owned()),
+    let why = match (why, detail) {
+        ("NoSuchActor", _) => Unhandled::NoSuchActor,
+        ("TooManyActors", _) => Unhandled::TooManyActors,
+        ("TooBig", _) => Unhandled::TooBig,
+        (REFUSED, Some(reason)) => Unhandled::Refused(Reason::new(reason.to_vec())),
+        (REFUSED, None) => return unreadable(message, "its refusal carries no reason".into()),
+        // A sentence the receiver's SDK gave; with none, its handler crashed on the message.
+        (FAILED, Some(sentence)) => {
+            Unhandled::NotRun(String::from_utf8_lossy(sentence).into_owned())
+        }
+        (FAILED, None) => Unhandled::Failed,
+        (other, _) => Unhandled::Undelivered(other.to_owned()),
     };
     ctx.handling(message.at);
     state.on_unhandled(ctx, to, kind, &message.meta, why);
@@ -396,7 +401,8 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     use super::*;
-    use crate::frame::{Address, Out, Payload, time};
+    use crate::encoding;
+    use crate::frame::{Address, Out, Payload, answer, time};
     use crate::{Error, Manual, Next, Profile, ProfileError, Refusal};
 
     /// An actor type that writes down every handler call.
@@ -578,30 +584,25 @@ mod tests {
         .encode()
     }
 
-    /// Dispatches `messages` in order, and returns what the actor saw and the outbox they wrote.
+    /// Dispatches `messages` in order, as one batch, and returns what the actor saw and the outbox
+    /// they wrote.
     fn handle(messages: Vec<Result<Message, String>>) -> (Vec<String>, Vec<u8>) {
         let (mut state, mut ctx) = (Log::default(), Ctx::unattached());
-        for message in messages {
+        for (index, message) in messages.into_iter().enumerate() {
+            ctx.dispatching(index);
             dispatch(&mut state, &mut ctx, &mut (), message);
         }
         (state.seen, ctx.written())
     }
 
-    /// The payload of a refusal of a `kind` for `reason`, a sentence: the kind and the reason.
-    fn refusal(kind: &str, reason: &str) -> Vec<u8> {
-        command::refusal(kind, &encoding::sentence(reason))
+    /// The answer refusing the frame at `frame` for `reason`, a sentence.
+    fn refused(frame: u64, reason: &str) -> Vec<u8> {
+        answer(frame, REFUSED, &encoding::sentence(reason))
     }
 
-    /// A refusal of a message of `kind` from the actor `from` that carried `meta`, for `reason`.
-    fn refusal_to(from: &str, kind: &str, meta: &[u8], reason: &str) -> Vec<u8> {
-        let payload = refusal(kind, reason);
-        Out {
-            to: &[Address::actor(from)],
-            kind: "Refused",
-            meta,
-            payload: &payload,
-        }
-        .encode()
+    /// The answer saying the frame at `frame` did not run, for `sentence`.
+    fn failed(frame: u64, sentence: &str) -> Vec<u8> {
+        answer(frame, FAILED, sentence.as_bytes())
     }
 
     /// A message whose sender's type is no actor type's name, a slug, is passed over: no handler
@@ -623,11 +624,11 @@ mod tests {
         assert!(written.is_empty());
     }
 
-    /// Another actor's message reaches `on_message`, decoded; one it refuses goes back to its
-    /// sender with its meta, and so does one the build cannot read, refused by the SDK as a command
-    /// it cannot read is.
+    /// Another actor's message reaches `on_message`, decoded; one it refuses is answered with the
+    /// reason, and one the build cannot read as one that did not run, with a sentence, as a command
+    /// it cannot read is, each at its own place in the batch.
     #[test]
-    fn a_message_from_an_actor_reaches_on_message_and_a_refusal_goes_back_with_its_kind() {
+    fn a_message_from_an_actor_reaches_on_message_and_is_answered_at_its_place() {
         let json = |text: &str| Payload::default().raw(&mp(text));
         let (seen, written) = handle(vec![
             Ok(message(
@@ -654,42 +655,114 @@ mod tests {
         ]);
 
         assert_eq!(seen, ["actor/lobby.main seated 2"]);
-        let mut refused = refusal_to("lobby.main", "Turn", b"t", "not now");
-        refused.extend(refusal_to(
-            "lobby.main",
-            "Fly",
-            b"f",
-            "no handler for message Fly; this game takes Seat, Turn",
-        ));
-        assert_eq!(written, refused);
+        let answers = [
+            refused(1, "not now"),
+            failed(
+                2,
+                "the game could not read this message: no handler for message Fly; this game \
+                 takes Seat, Turn",
+            ),
+        ];
+        assert_eq!(written, answers.concat());
     }
 
-    /// A refusal of one of the actor's messages, and a notice that one will never be delivered,
-    /// both reach `on_unhandled`, with the message's kind and meta: the refusal names the kind
-    /// beside its reason, and the notice after its reason. A `Refused` that is no refusal, which
-    /// no SDK writes, reaches no handler.
+    /// Each notice that one of the actor's messages did not run reaches `on_unhandled`, with the
+    /// message's kind and meta: a refusal with the receiver's reason, a failure with the
+    /// receiver's sentence, or with none for a crash, and one never delivered with the runtime's
+    /// reason. A refusal that carries no reason is none the runtime writes, and reaches no handler.
     #[test]
-    fn a_refusal_and_a_notice_reach_on_unhandled() {
-        let refused = Payload::default().raw(&refusal("Seat", "full"));
-        let bare = Payload::default().raw(&encoding::sentence("full"));
-        let notice = Payload::default()
-            .text("actor/tavern.main")
-            .text("NoSuchActor")
-            .text("Seat");
+    fn every_notice_reaches_on_unhandled_with_what_the_receiver_said() {
+        let notice = |why: &str, detail: Option<&[u8]>| {
+            let notice = Payload::default()
+                .text("actor/table.main")
+                .text(why)
+                .text("Seat");
+            let notice = match detail {
+                Some(detail) => notice.bytes(detail),
+                None => notice,
+            };
+            Ok(message("jamfox/stubs", "Undelivered", 1, b"m", notice))
+        };
         let (seen, written) = handle(vec![
-            Ok(message("actor/table.main", "Refused", 1, b"m", refused)),
-            Ok(message("actor/table.main", "Refused", 1, b"b", bare)),
-            Ok(message("jamfox/stubs", "Undelivered", 1, b"x", notice)),
+            notice("Refused", Some(&encoding::sentence("full"))),
+            notice("Failed", Some(b"this actor has ended: closed")),
+            notice("Failed", None),
+            notice("NoSuchActor", None),
+            notice("Refused", None),
         ]);
 
         assert_eq!(
             seen,
             [
                 r#"Seat to actor/table.main with m: Refused(Reason("full"))"#,
-                "Seat to actor/tavern.main with x: NoSuchActor",
+                r#"Seat to actor/table.main with m: NotRun("this actor has ended: closed")"#,
+                "Seat to actor/table.main with m: Failed",
+                "Seat to actor/table.main with m: NoSuchActor",
             ]
         );
         assert!(written.is_empty());
+    }
+
+    /// A message of kind `Refused` from another actor is a message like any other, which this
+    /// build reads as its `Message` or answers as one it could not read: refusals come back as
+    /// notices.
+    #[test]
+    fn a_message_named_refused_is_a_message_like_any_other() {
+        let (seen, written) = handle(vec![Ok(message(
+            "actor/table.main",
+            "Refused",
+            1,
+            b"",
+            Payload::default().raw(&encoding::sentence("full")),
+        ))]);
+
+        assert!(seen.is_empty());
+        assert_eq!(
+            written,
+            failed(
+                0,
+                "the game could not read this message: no handler for message Refused; this game \
+                 takes Seat, Turn",
+            )
+        );
+    }
+
+    /// An answer names its frame by its place in the batch, every frame counted, whatever it is,
+    /// as the runtime counts the batch's frames done.
+    #[test]
+    fn an_answer_names_its_frame_by_its_place_among_every_frame_of_the_batch() {
+        let (_, written) = handle(vec![
+            connect("bob", 1),
+            command("bob", "Refuse", r#"{"why":"one"}"#),
+            fired("t"),
+            Err("an inbox frame could not be read: its kind is cut short".to_owned()),
+            command("bob", "Quiet", ""),
+            command("bob", "Fly", ""),
+            command("bob", "Refuse", r#"{"why":"six"}"#),
+        ]);
+
+        let answers = [
+            refused(1, "one"),
+            failed(
+                5,
+                "the game could not read this command: no handler for command Fly; this game \
+                 takes Say, Refuse, Arm, Quiet, End",
+            ),
+            refused(6, "six"),
+        ];
+        assert_eq!(written, answers.concat());
+    }
+
+    /// A reply from `jamfox/actor` is one a runtime from before `Answer` gives, which this build
+    /// cannot run on; anything else from it is a disagreement, said on stderr, and the batch goes on.
+    #[test]
+    fn a_message_from_jamfox_actor_but_unavailable_is_a_disagreement() {
+        let (seen, written) = handle(vec![
+            Ok(message("jamfox/actor", "Ended", 1, b"", Payload::default())),
+            command("bob", "Say", r#"{"text":"after"}"#),
+        ]);
+        assert_eq!(seen, ["bob said after"]);
+        assert_eq!(written, to("bob", "Said", b"", &mp(r#"{"text":"after"}"#)));
     }
 
     /// Every payload the runtime writes, as this build knows it.
@@ -713,8 +786,9 @@ mod tests {
                 b"x",
                 Payload::default()
                     .text("actor/tavern.main")
-                    .text("TooBig")
-                    .text("Seat"),
+                    .text("Refused")
+                    .text("Seat")
+                    .bytes(b"\xa4full"),
             ),
             (
                 "jamfox/timers",
@@ -837,9 +911,6 @@ mod tests {
         assert_eq!(written, to("bob", "Said", b"", &mp(r#"{"text":"hi"}"#)));
     }
 
-    /// The refusal carries the command's meta back byte for byte, whatever the bytes are and
-    /// however many, so the player's client can tell which of its commands it refuses: the runtime
-    /// bounds only a request's meta, and a refusal is a message to a player.
     /// An end is one frame to the runtime's `jamfox/actor`, which its commit keeps.
     #[test]
     fn an_end_is_an_end_to_jamfox_actor() {
@@ -855,48 +926,39 @@ mod tests {
         assert_eq!(written, end);
     }
 
+    /// A refusal is the command's answer, with its reason as the SDK encodes one, and the
+    /// command's meta, which is the page's own, goes nowhere.
     #[test]
-    fn a_refusal_reaches_the_sender_of_the_command_with_its_meta_and_its_reason_as_json() {
-        for meta in [vec![0xFF, 0, 7], vec![0xA5; 1_000]] {
-            let (seen, written) = handle(vec![command_with(
-                "bob",
-                &meta,
-                "Refuse",
-                r#"{"why":"no"}"#,
-            )]);
-            assert!(seen.is_empty());
-            assert_eq!(
-                written,
-                to("bob", "Refused", &meta, &refusal("Refuse", "no"))
-            );
-        }
+    fn a_refusal_is_the_commands_answer_with_its_reason() {
+        let (seen, written) = handle(vec![command_with(
+            "bob",
+            &[0xFF, 0, 7],
+            "Refuse",
+            r#"{"why":"no"}"#,
+        )]);
+        assert!(seen.is_empty());
+        assert_eq!(written, refused(0, "no"));
     }
 
+    /// A command the build cannot read was never the game's to refuse: it is answered as one that
+    /// did not run, saying why, and the batch goes on.
     #[test]
-    fn a_command_that_does_not_decode_is_refused_with_a_sentence_and_the_batch_goes_on() {
+    fn a_command_that_does_not_decode_did_not_run_and_the_batch_goes_on() {
         let (seen, written) = handle(vec![
-            command_with("bob", b"1", "Bogus", ""),
-            command_with("carol", b"2", "Say", r#"{"text":5}"#),
+            command("bob", "Bogus", ""),
+            command("carol", "Say", r#"{"text":5}"#),
             command("bob", "Say", r#"{"text":"still here"}"#),
         ]);
         assert_eq!(seen, ["bob said still here"]);
-        let unknown = to(
-            "bob",
-            "Refused",
-            b"1",
-            &refusal(
-                "Bogus",
-                "no handler for command Bogus; this game takes Say, Refuse, Arm, Quiet, End",
-            ),
+        let unknown = failed(
+            0,
+            "the game could not read this command: no handler for command Bogus; this game takes \
+             Say, Refuse, Arm, Quiet, End",
         );
-        let undecodable = to(
-            "carol",
-            "Refused",
-            b"2",
-            &refusal(
-                "Say",
-                "Say could not be decoded: invalid type: integer `5`, expected a string",
-            ),
+        let undecodable = failed(
+            1,
+            "the game could not read this command: Say could not be decoded: invalid type: \
+             integer `5`, expected a string",
         );
         let said = to("bob", "Said", b"", &mp(r#"{"text":"still here"}"#));
         assert_eq!(written, [unknown, undecodable, said].concat());
@@ -1122,6 +1184,48 @@ mod tests {
                 line("a Connect from jamfox/stubs could not be read: its peer is cut short"),
                 line("an inbox frame could not be read: its kind is cut short"),
             ]
+        );
+    }
+
+    /// `Unavailable` from `jamfox/actor` is how a runtime from before `Answer` answers one, so the
+    /// actor crashes saying to update the `jamfox` command. It aborts, so this test starts this
+    /// test binary again for itself alone, as the one above does. Not on wasm32-wasip1.
+    #[cfg(not(target_os = "wasi"))]
+    #[test]
+    fn unavailable_from_jamfox_actor_crashes_saying_to_update_the_jamfox_command() {
+        const OLD: &str = "JAMFOX_SDK_TEST_OLD_RUNTIME";
+        if std::env::var_os(OLD).is_some() {
+            let unavailable = Payload::default().text("no such kind");
+            handle(vec![Ok(message(
+                "jamfox/actor",
+                "Unavailable",
+                1,
+                b"",
+                unavailable,
+            ))]);
+            return;
+        }
+        let me = std::env::current_exe().expect("a test knows where its binary is");
+        let run = std::process::Command::new(me)
+            .args([
+                "--exact",
+                "run::tests::unavailable_from_jamfox_actor_crashes_saying_to_update_the_jamfox_command",
+                "--nocapture",
+            ])
+            .env(OLD, "1")
+            .output()
+            .expect("the test binary runs");
+
+        assert!(!run.status.success(), "{run:?}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains(
+                "jamfox: the runtime running this actor is older than its SDK: it does not know \
+                 Answer, the message the SDK tells it what came of a command with, so a command \
+                 this actor refused or could not run was taken as handled; update the jamfox \
+                 command to its latest release"
+            ),
+            "{stderr}"
         );
     }
 

@@ -15,7 +15,7 @@ use std::fmt;
 /// - the sends ([`Ctx::send`](crate::Ctx::send), [`send_all`](crate::Ctx::send_all),
 ///   [`send_to`](crate::Ctx::send_to) and [`send_to_with`](crate::Ctx::send_to_with)): a message
 ///   past [`KIND_LIMIT`], [`PAYLOAD_LIMIT`] or [`META_LIMIT`], a value with no name to be its
-///   kind, an empty one or `Refused`, and content that cannot be written;
+///   kind, or an empty one, and content that cannot be written;
 /// - [`Timer::repeat`](crate::Timer::repeat) with a period of zero;
 /// - a stub's `new(key)` ([`Stub::new`](crate::Stub::new)) with a key its type cannot have;
 /// - reading a [`PlayerId`](crate::PlayerId) from text that is none.
@@ -75,9 +75,6 @@ pub enum Misuse {
     /// A message whose kind, the name of the struct or variant sent, is empty, as
     /// `#[serde(rename = "")]` makes it, so a client could not tell what it was sent.
     EmptyKind,
-    /// A message whose kind is `Refused`, the kind a refusal comes back as, which a client would
-    /// read as a refusal and not as the message it is.
-    RefusedKind,
     /// A message's payload, `size` bytes of MessagePack, more than
     /// [`PAYLOAD_LIMIT`](crate::PAYLOAD_LIMIT).
     PayloadTooBig {
@@ -206,10 +203,6 @@ impl fmt::Display for Misuse {
             Misuse::EmptyKind => f.write_str(
                 "a message's kind is empty, so a client could not tell what it was sent; remove \
                  the #[serde(rename = \"\")] that empties it",
-            ),
-            Misuse::RefusedKind => f.write_str(
-                "a message's kind is Refused, which is the kind a refusal comes back as, so a \
-                 client would take it for one; rename the type",
             ),
             Misuse::PayloadTooBig { kind, size, limit } => write!(
                 f,
