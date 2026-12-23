@@ -1,0 +1,14 @@
+# The SDK's test game: `jamfox test tests/answers` builds its actors and runs their tests.
+
+[actors.desk]
+rust = "desk"
+
+[actors.sender]
+rust = "sender"
+
+[ui]
+dir = "ui"
+
+[catalogue]
+title = "Answers"
+tagline = "A game for the SDK's own tests."

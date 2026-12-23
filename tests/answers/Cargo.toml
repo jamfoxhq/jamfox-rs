@@ -1,0 +1,17 @@
+# A game made for the SDK's own tests, which `jamfox test tests/answers` runs: a desk that takes,
+# refuses or cannot read what it is sent, and a sender that sends it messages and hears what came of
+# them. It checks what reaches a page's `send` and a sending actor, which only the runtime can show.
+[workspace]
+resolver = "3"
+members = ["desk", "sender", "types"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace.dependencies]
+jamfox = { path = "../.." }
+answers-types = { path = "types" }
+serde = { version = "1.0.229", features = ["derive"] }

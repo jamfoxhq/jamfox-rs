@@ -1,0 +1,13 @@
+[package]
+name = "answers-types"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+
+[dependencies]
+jamfox.workspace = true
+serde.workspace = true
