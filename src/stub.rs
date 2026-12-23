@@ -353,16 +353,17 @@ pub enum Unhandled {
     /// than send one past those, so an actor built with this SDK hears this only from a platform
     /// whose bounds are lower.
     TooBig,
-    /// The receiver's handler crashed on it alone, so it was dropped; or the receiver failed to
-    /// start so many times in a row, about four minutes' worth, that it was given up. A receiver
-    /// whose store holds nothing, as one that has never started, is then deleted, and the next
-    /// message to its key makes it afresh.
+    /// The receiver's handler crashed on it alone, so it was dropped; or the receiver, its store
+    /// holding nothing, as one that has never started, failed to start so many times in a row,
+    /// about four minutes' worth, that it was given up and deleted, and the next message to its key
+    /// makes it afresh.
     Failed,
     /// Its receiver was never made, its world holding as many actors as a world may.
     TooManyActors,
-    /// The receiver's SDK did not run it, and said why in this sentence: its build could not read
-    /// it, a variant the receiver's `Message` does not have say, or the receiver had ended before
-    /// it was handled.
+    /// The receiver did not run it, and said why in this sentence. Its SDK says so when its build
+    /// could not read it, a variant the receiver's `Message` does not have say, or the receiver had
+    /// ended before it was handled. The runtime says `the game cannot run just now, so this command
+    /// did not run` when the receiver has saved state and has failed to start many times in a row.
     NotRun(String),
     /// It will never be delivered, for a reason a newer runtime gives that this build does not
     /// know: the runtime's word for it.

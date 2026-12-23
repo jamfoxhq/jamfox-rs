@@ -65,6 +65,10 @@ says why:
 A command queued for an actor that ended in its start, its key declined or not one its type writes, does not run either, and
 its sentence begins `this actor has ended: ` ([Ending an actor](/ending/#declining-a-key)).
 
+The runtime, too, answers a command as one that did not run when it is queued for an actor with
+saved state that has failed to start many times in a row: the page's `send` fails with `the game
+cannot run just now, so this command did not run`.
+
 ## Pending
 
 `on_command` gets the state as a `Pending`: the state and its `Ctx`, both read-only.

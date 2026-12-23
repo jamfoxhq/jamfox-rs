@@ -1037,7 +1037,7 @@ mod tests {
     crate::actor_types! { Table = "table": ToTable, key String; }
 
     /// A message to another actor carries the caller's meta as it is, all 256 bytes of it, so that
-    /// a refusal or a notice that carries the meta back says which it was.
+    /// the notice that carries the meta back, if the message does not run, says which it was.
     #[test]
     fn a_message_to_an_actor_carries_the_callers_meta() {
         let mut ctx: Ctx = Ctx::unattached();
