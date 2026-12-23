@@ -1,10 +1,23 @@
-# Tags main's head as the release its Cargo.toml names, v<version>, run by hand: once main's ci has
-# passed on that commit, and only if no tag of that name exists. Games pin a tag, and a tag never
-# moves.
+# Releases the version Cargo.toml names, v<version>, run by hand: tags main's head once main's ci
+# has passed on that commit, and gives the tag a GitHub release with the built reference attached
+# (docs/pack.sh: reference.tar.gz and reference.tar.gz.sha256), which docs.jamfox.com publishes.
+# Games pin a tag, and a tag never moves.
+#
+# The reference is built and packed before anything is tagged, so a reference that does not build
+# leaves no tag. Once the tag is pushed it can never be made again, so the release is made as a
+# draft, given its assets, and only then published. A run that stops after the tag is mended by
+# running this again, with the tag given as `tag` if main has moved on to another version: for a
+# tag that exists but has no published release with both assets, it builds the reference from that
+# tag's commit and completes the release.
 name: tag
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing tag whose release to complete; left empty, the version main names
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -13,25 +26,80 @@ permissions:
 jobs:
   tag:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
+      # Without the job's token in git's settings, where the build's packages could read it: the
+      # token is given only to the steps that call GitHub, and the build is not one of them.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
-      - name: Tag main's head
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # Which tag, and which commit: main's head for a new tag, the tag's own commit for one that
+      # exists. A tag with a published release holding both assets is done, and refused.
+      - name: Decide what to release
+        id: which
         env:
           GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ inputs.tag }}
         run: |
-          sha=$(git rev-parse HEAD)
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          tag="v$version"
-          [ -n "$version" ] || { echo "Cargo.toml names no version" >&2; exit 1; }
+          if [ -n "$ASKED" ]; then
+            tag="$ASKED"
+          else
+            version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+            [ -n "$version" ] || { echo "Cargo.toml names no version" >&2; exit 1; }
+            tag="v$version"
+          fi
           if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-            echo "$tag exists already; raise the version in Cargo.toml first" >&2
+            git fetch --quiet --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
+            sha=$(git rev-parse "refs/tags/$tag^{commit}")
+            assets=$(gh release view "$tag" --json isDraft,assets \
+              --jq 'select(.isDraft | not) | [.assets[].name] | map(select(. == "reference.tar.gz" or . == "reference.tar.gz.sha256")) | length' 2>/dev/null || true)
+            if [ "$assets" = 2 ]; then
+              echo "$tag is released already; raise the version in Cargo.toml first" >&2
+              exit 1
+            fi
+            echo "new=false" >>"$GITHUB_OUTPUT"
+            echo "completing the release of $tag, at $sha"
+          elif [ -n "$ASKED" ]; then
+            echo "there is no tag $tag to complete the release of" >&2
             exit 1
+          else
+            sha=$(git rev-parse HEAD)
+            echo "new=true" >>"$GITHUB_OUTPUT"
+            echo "tagging $sha as $tag"
           fi
           passed=$(gh run list --workflow ci.yml --commit "$sha" --status success --json databaseId --jq length)
-          [ "$passed" -gt 0 ] || { echo "ci has not passed on main's head, $sha" >&2; exit 1; }
-          git tag "$tag" "$sha"
-          git push origin "refs/tags/$tag"
-          echo "tagged $sha as $tag"
+          [ "$passed" -gt 0 ] || { echo "ci has not passed on $sha" >&2; exit 1; }
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+      - name: Build and pack the reference
+        env:
+          SHA: ${{ steps.which.outputs.sha }}
+        run: |
+          git checkout --quiet --detach "$SHA"
+          docs/pack.sh "$RUNNER_TEMP/reference"
+      - name: Tag the commit
+        if: steps.which.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.which.outputs.tag }}
+          SHA: ${{ steps.which.outputs.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" >/dev/null
+          echo "tagged $SHA as $TAG"
+      - name: Release it with the reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.which.outputs.tag }}
+        run: |
+          cd "$RUNNER_TEMP/reference"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --draft --title "$TAG" \
+              --notes "The built reference of $TAG is attached as reference.tar.gz, with its SHA-256 checksum."
+          fi
+          gh release upload "$TAG" reference.tar.gz reference.tar.gz.sha256 --clobber
+          gh release edit "$TAG" --draft=false
+          echo "released $TAG with its reference"
