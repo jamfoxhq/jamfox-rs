@@ -173,7 +173,7 @@ the rest is the SDK's.
 
 Declare every actor type of the game in one crate that every actor crate depends on, with the
 messages they send each other, so that a sender and its receiver agree on both by construction.
-The SDK's [example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.2.1/example) is laid out so:
+The SDK's [example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.3.0/example) is laid out so:
 
 ```text
 jamfox.toml          [actors.lobby] rust = "lobby", [actors.table] rust = "table"

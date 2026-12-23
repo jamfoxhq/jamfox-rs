@@ -188,7 +188,7 @@ that sent a message before ending, as a table that tells its lobby it closed doe
 later: in this release, the key's next actor is made 200 ms after the end on the test's clock.
 Until then a player connected to the key hears nothing, and their `send` panics as not handled. So
 a test that reconnects to an ended actor's key advances the clock a second first, as the SDK's
-[example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.2.1/example) does.
+[example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.3.0/example) does.
 
 ## Players' ids in a test
 
@@ -633,7 +633,7 @@ fn a_reminder_comes_when_its_time_has_passed() {
 
 ## Two actor types exchanging a message
 
-This drives the SDK's [example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.2.1/example): a
+This drives the SDK's [example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.3.0/example): a
 player's `Open` to the lobby makes the lobby send the table `Opened`, and the table then welcomes
 whoever connects with who opened it. The table's command is declared beside `actor_types!`, so
 that the lobby's tests can send it.
