@@ -102,7 +102,9 @@ impl Decline {
 
 A key the actor type reads but that names no actor the game has, a region off the map say, is
 declined by `start`: return `Err(Decline::new(reason).into())`. The actor ends at once, in its
-first quantum, and whatever was queued for it is refused with the reason. A timer `start` set
+first quantum, and whatever command or message was queued for it does not run: a page's `send`
+fails, and a sending actor's `on_unhandled` hears `Unhandled::NotRun`, with the sentence
+`this actor has ended: ` and the reason. A timer `start` set
 before it declined never stands. A row it wrote commits with the end, and goes with the actor's
 store.
 
@@ -157,8 +159,8 @@ fn main() {
 An actor whose key its type does not read, or reads as a value that writes a different key, ends at
 once, as a declined one does, before any of the game's code runs: `lobby.x` for a `Main` key,
 `table.007` for a `u32` key that writes `7`, or a key your own `Key` type refuses
-([Actor types and keys](/actor-types/#keys)). Whatever was queued for it is refused with a sentence
-saying why.
+([Actor types and keys](/actor-types/#keys)). Whatever was queued for it does not run, as for a
+declined key, with a sentence of the SDK's saying why.
 
 ## Actors nobody should have made
 

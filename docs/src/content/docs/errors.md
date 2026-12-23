@@ -12,7 +12,7 @@ description: Every error type of the SDK - Error, Decline, Refusal, Misuse with 
 | `Unhandled`           | why a message to another actor did not run               | [Messages](/messages/#when-a-message-does-not-run) |
 | `Reason`              | the receiver's reason in `Unhandled::Refused`            | [Messages](/messages/#when-a-message-does-not-run) |
 | `ProfileError`        | why there is no profile                                  | [Asking the platform](/platform/#profileerror) |
-| `test::Undelivered`   | why a test's command never got through                   | [Testing](/testing/#undelivered)         |
+| `test::Undelivered`   | why a test's command did not run or never got through    | [Testing](/testing/#undelivered)         |
 
 ## Misuse
 
@@ -35,7 +35,6 @@ so `?` turns it into an [`Error`](/actor/#error) in `start` and `resume`.
 | `MetaTooBig`         | `kind`, `size`, `limit`         | `Ctx::send_to_with`                             | the meta is past `META_LIMIT`, 256 bytes                             |
 | `NoKind`             | `what`                          | the sends                                       | the value has no name to be its kind, such as a number or a `Vec`    |
 | `EmptyKind`          |                                 | the sends                                       | the kind is empty, as `#[serde(rename = "")]` makes it               |
-| `RefusedKind`        |                                 | the sends                                       | the kind is `Refused`, the kind a refusal comes back as              |
 | `ZeroPeriod`         | `timer`                         | `Timer::repeat`                                 | the period is zero                                                   |
 | `NotAKey`            | `actor_type`, `key`             | `Stub::new`, `RustName::new`                    | the key's text is not 1 to 64 of `A-Z`, `a-z`, `0-9`, `-` and `_`    |
 | `KeyUnread`          | `actor_type`, `key`             | `Stub::new`, `RustName::new`                    | the key type does not read back the key it writes                    |
@@ -90,12 +89,15 @@ It crashes the quantum when:
 - a `Snapshot` actor's state would not read back as its type, such as a field skipped when saving
   without `#[serde(default)]`;
 - a timer's name is too long for the SDK to keep a handler's change to its own timer across a part
-  way commit ([Timers: Work in parts](/timers/#work-in-parts)); give the timer a shorter name.
+  way commit ([Timers: Work in parts](/timers/#work-in-parts)); give the timer a shorter name;
+- the runtime is older than the SDK and does not take a command's answer: `jamfox: the runtime
+  running this actor is older than its SDK: …; update the jamfox command to its latest release`.
+  It comes at the first refusal or command that did not run, which was taken as handled
+  ([Commands and refusals: Refusals](/commands/#refusals)).
 
 It fails every start when:
 
-- `Command` or the `Message` is not a plain enum in serde's default representation, or the
-  `Message` has a variant named `Refused`;
+- `Command` or the `Message` is not a plain enum in serde's default representation;
 - the name `actor_types!` gives the actor type is not the one `jamfox.toml` gives it;
 - a `Snapshot` actor's saved state no longer reads as its type: give fields added since
   `#[serde(default)]`;

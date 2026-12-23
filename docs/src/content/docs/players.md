@@ -108,7 +108,6 @@ A send returns `Err(Misuse)` and sends nothing for:
 - a value with no name to be its kind, such as a number, a string, a `Vec`, a map, a tuple, an
   `Option` or a `serde_json::Value`: `Misuse::NoKind`; send a struct that holds it;
 - a kind that is empty, as `#[serde(rename = "")]` makes one: `Misuse::EmptyKind`;
-- a kind named `Refused`, which is the kind a refusal comes back as: `Misuse::RefusedKind`;
 - content that cannot be written, such as a value whose own `Serialize` fails: `Misuse::Unwritable`.
 
 A message small by construction, such as a number and an id, may `expect` its send. One that grows

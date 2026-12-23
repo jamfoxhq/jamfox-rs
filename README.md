@@ -106,8 +106,9 @@ traps, and nothing commits. Nobody is connected during an actor's first start.
 A command's kind names a variant of the actor's `Command` enum, and its payload is the variant's
 content as MessagePack. The enum must use serde's default representation, or the start fails. Unknown
 members are ignored, so pages and actors of other versions can send fields this build doesn't know;
-the same goes for a misspelt one. An empty payload reads as nil. The SDK refuses a kind with no
-variant and a payload that doesn't decode, saying why.
+the same goes for a misspelt one. An empty payload reads as nil. A kind with no variant, or a
+payload that doesn't decode, never reaches `on_command`: the SDK answers it as a command that did
+not run, saying why, and the page's `send` fails with that sentence.
 
 A variant's name is its kind on the wire, a `Command`'s and a `Message`'s alike, and so is the name
 of a struct sent as a message. Renaming one, by hand or with `#[serde(rename)]`, changes what pages
@@ -130,8 +131,6 @@ Everything the SDK sends and stores is MessagePack, written one way:
 - The SDK does not turn on serde_json's `float_roundtrip` feature. A game that reads floats with
   serde_json itself, and needs each to read back as the float written, turns it on in its own
   `Cargo.toml`.
-- A message's kind is never `Refused`, the kind a refusal comes back as: the sends return
-  `Misuse::RefusedKind` for one.
 
 The browser client decodes a message into a plain value and encodes a command from one
 ([the TypeScript SDK](https://github.com/jamfoxhq/jamfox-ts)).
@@ -149,9 +148,19 @@ let (counter, ctx) = state.accept();
 
 Returning `Ok(())` without accepting changes nothing and tells nobody.
 
-A reason is any `Serialize`: a string, or a struct or enum for structured data. The sender receives
-it as a message of kind `Refused` carrying the command's meta, so the page can match it to its
-command ([the TypeScript SDK](https://github.com/jamfoxhq/jamfox-ts)).
+A reason is any `Serialize`: a string, or a struct or enum for structured data. It is the
+command's answer, which the SDK tells the runtime in the commit that handled the command and the
+runtime keeps with it: the page's `send` fails with the reason, and the same command sent again,
+after a reconnection or a move, is answered the same, reason and all. A refusal is the game's alone:
+a command the SDK cannot read, or one queued for an actor that has ended, did not run, and the
+page's `send` fails with the SDK's sentence saying why, as it does for a command the game crashed
+on. A reason is at most 4 KiB as the SDK encodes it, the most the runtime keeps of one: a longer one
+is sent as a sentence of the SDK's saying how long it was, with a line on stderr, since a refusal
+has no caller to hand an error to; so is one whose reason cannot be written.
+
+An actor built with this SDK needs a `jamfox` command, and a runtime, that takes these answers. On
+an older one the actor crashes at its first refusal or failure, saying to update the `jamfox`
+command; that first one was taken as handled.
 
 Interior mutability (`Cell`, `RefCell`, `Mutex`, atomics) can change state through the read-only
 `Pending`, and a Snapshot actor would save that change even for a refused command. Keep it out of
@@ -177,9 +186,6 @@ one is not sent: the send returns `Err(jamfox::Misuse)`, rather than the message
 to be dropped, and the game decides what to do instead. A message small by construction may
 `expect` it; one that grows, such as a view of everything, is sent in parts, or something smaller is
 sent in its place. A message to another actor is bounded the same way, and its meta to 256 bytes.
-A refusal whose reason would make it larger is sent with a sentence of the SDK's in place of the
-reason, with a line on stderr, since a refusal has no caller to hand an error to; so is one whose
-reason cannot be written.
 
 `ctx.players()` is who the actor has been told is here as of the event being handled, so it
 includes the newcomer in `on_connect` and excludes the leaver in `on_disconnect`. The platform
@@ -251,7 +257,7 @@ nowhere.
 
 A key that is not one its type writes, `table.007` beside `table.7` or `lobby.x` say, ends that
 actor at once, in its first quantum and before any of the game's code runs, and whatever was queued
-for it is refused saying why. A key type can refuse values the same way: a newtype whose `from_key`
+for it does not run, answered "this actor has ended" with why. A key type can refuse values the same way: a newtype whose `from_key`
 refuses them, or `#[serde(try_from = ..)]` on a `key json` type. A key the type reads but the game
 has no actor for, a region off the map say, `start` declines with
 `Err(jamfox::Decline::new("region (99, 3) is off the map").into())`, which ends the actor the same
@@ -272,20 +278,22 @@ The receiver's `on_message` gets it decoded as its type's `Message`, a type of i
 page can never send it, and takes or refuses it with the `Pending` it gets, as `on_command` does a
 command. `from` is a `Stub` of no type the compiler knows: `from.is::<Lobby>()` and
 `from.cast::<Table>()`, which gives the typed stub and its `key()`, say who it is. A message the
-receiver cannot decode is refused by the SDK with serde's reason. A `Message` may not have a
-variant named `Refused`. An actor type that takes no messages declares `Nothing`. A `Stub`
+receiver cannot decode does not run, and its sender hears the SDK's sentence saying why. An actor
+type that takes no messages declares `Nothing`. A `Stub`
 serializes as its address, so an actor can keep stubs in its state.
 
 A message that does not run comes back to its sender's `on_unhandled`, with its kind, its meta and
 why: `Refused` with the receiver's reason, which `reason.read::<T>()` reads as the type the receiver
-refused with, `TooManyActors` for an actor never made because its world
+refused with, `NotRun` with the receiver's sentence for one its SDK could not read or that reached
+it after it ended, `TooManyActors` for an actor never made because its world
 holds as many as it may, 100, `NoSuchActor` for a type the game lacks, `TooBig` past a command's bounds, `Failed` when the receiver crashed on it alone or failed
 to start ten times in a row, or `Undelivered` with the runtime's word for a reason this build of
 the SDK does not know; `Unhandled` may gain variants, so a `match` on it needs an arm for the rest. The sender is not told when a
 message has run.
 
-A refusal, to a page or to another actor, is a message of kind `Refused` carrying the refused
-one's meta and its reason. Every actor of a world runs the version the world started on, so today
+A refusal, of a page's command or of another actor's message, is that one's answer, never a message
+of its own, so `Refused` is a kind like any other. Every actor of a world runs the version the
+world started on, so today
 actors of different versions never meet. The SDK does not rely on that: a game's own message types
 are the game's to keep compatible across its versions.
 
@@ -485,7 +493,8 @@ The numbers a game designs around:
   moves bytes costs 1,000 more and 8 per byte. A quantum that runs out crashes. Each quantum starts with the whole budget
   again.
 - **Messages**: a kind of at most `jamfox::KIND_LIMIT`, 256 bytes, and a payload of at most
-  `jamfox::PAYLOAD_LIMIT`, 64 KiB, to a player or to an actor, and for a refusal.
+  `jamfox::PAYLOAD_LIMIT`, 64 KiB, to a player or to an actor; a refusal's reason of at most
+  4 KiB.
 - **Store rows**: a value of at most 4 KiB, under a collection's name and a key of at most 256
   bytes each.
 - **Actors**: a world holds at most 100, or a cap Jamfox has set for its game
@@ -591,7 +600,9 @@ fn a_command_out_of_turn_is_refused_and_the_clock_runs_out() {
 ```
 
 What an actor sends with `ctx.send` reaches `received()`, each message's payload read with
-`read::<T>()`; `send` answers with its refusal, if any, read with `refusal::<T>()`.
+`read::<T>()`; `send` answers with the actor's answer: `Ok` with its refusal, if any, read with
+`refusal::<T>()`, or `Err(Undelivered::NotRun(sentence))` for a command the actor did not run, and
+another `Undelivered` for one that never reached it.
 The test is the platform: an actor's requests wait in `jamfox::test::requests()` for
 `jamfox::test::reply(..)`, with a `Reply` such as `Reply::found(&serde_json::json!({ "handle": "ada" }))`,
 which takes the profile as any value that serializes as its JSON. A crash fails the test

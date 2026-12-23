@@ -47,16 +47,23 @@ The enum must be in serde's default representation. One with `#[serde(tag = "…
 `content`, or with `#[serde(untagged)]`, fails every start with advice, since a command's variant is
 its kind, not a field of its payload.
 
-Once a game is deployed, add variants and never rename them: a page that sends the old kind would
-be refused.
+Once a game is deployed, add variants and never rename them: a command a page sends of the old
+kind would not run.
 
-## What the SDK refuses on its own
+## What the SDK does not run
 
-The SDK refuses a command before `on_command` runs, with a sentence as its reason, when:
+A command the SDK cannot read never reaches `on_command`. It is not a refusal, which is the game's
+alone: the SDK answers it as a command that did not run, and the page's `send` fails with a sentence
+that begins `the game could not read this command: `, as it fails for a command the game crashed
+on. The batch goes on, so nothing a player sends can crash the actor this way. The sentence then
+says why:
 
 - its kind names no variant: `no handler for command Jump; this game takes Move, Resign, Chat`;
 - its payload does not read as the variant: `Move could not be decoded: ` and serde's reason;
 - bytes are left over after the variant's content.
+
+A command queued for an actor that ended in its start, its key declined or not one its type writes, does not run either, and
+its sentence begins `this actor has ended: ` ([Ending an actor](/ending/#declining-a-key)).
 
 ## Pending
 
@@ -156,7 +163,7 @@ fn main() {
 
 `player` is who sent the command, as the connection says. A `PlayerId` inside a command names
 someone else and proves nothing about who sent it, and one longer than an id can be, 64 bytes, is
-refused with the command as not decoding ([Players and views](/players/#playerid)).
+a command that does not decode, which does not run ([Players and views](/players/#playerid)).
 
 ## within
 
@@ -195,14 +202,22 @@ A reason is any `Serialize`, and reaches the page as a value: a string is a sent
 or an enum is structured. serde decides the shape: a struct is a map of its fields, a unit struct or
 `()` is nil, a unit variant a string, and a newtype its inner value.
 
-A refusal goes back to the page that sent the command alone, as a reply of kind `Refused` carrying
-the command's meta, which the browser client hands to the stub's `replied` handler
-([Writing the page](https://docs.jamfox.com/guides/writing-the-page/)). A refusal of another actor's
-message goes back to that actor ([Messages between actors](/messages/#when-a-message-does-not-run)).
+A refusal is the command's answer, and goes to the page that sent it alone, whose `send` fails
+with the reason ([Writing the page](https://docs.jamfox.com/guides/writing-the-page/)). The SDK
+tells the runtime the answer in the commit that handled the command, and the runtime keeps it with
+the command, so a command the page sends again, after a reconnection, a move or a failover, is
+answered the same, reason and all. It is never a message of its own, so a game may send a message
+of kind `Refused` as of any other. A refusal of another actor's message goes back to that actor
+([Messages between actors](/messages/#when-a-message-does-not-run)).
 
-A refusal is bounded as a message is ([Limits](https://docs.jamfox.com/concepts/limits/#messages-and-commands)).
-One too big to send, or whose reason cannot be written, is sent with a sentence of the SDK's in
-place of its reason, and a line on stderr says what went wrong. The command is refused either way.
+A reason is at most 4 KiB as the SDK encodes it, the most the runtime keeps of one. One longer, or
+one that cannot be written, is sent as a sentence of the SDK's in its place, such as `the reason
+this was refused for was 5003 bytes, too big to send`, and a line on stderr says what went wrong.
+The command is refused either way.
+
+A refusal and a command that did not run need a `jamfox` command that takes them as answers. On an
+older one the actor crashes at the first, saying `the runtime running this actor is older than its
+SDK` and to update the `jamfox` command; that first one was taken as handled.
 
 A `Refusal` belongs to the command that made it. Only `Pending::refuse` and `Pending::check` make
 one.
