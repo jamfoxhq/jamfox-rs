@@ -12,7 +12,7 @@ game until it moves the pin:
 
 ```toml
 [dependencies]
-jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.2.0" }
+jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.2.1" }
 # or rev = "<commit>" in place of the tag
 serde = { version = "1", features = ["derive"] }
 ```
