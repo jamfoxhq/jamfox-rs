@@ -51,7 +51,7 @@ for file in $files; do
 
   # Every jamfoxhq repository a URL names, less those a reader can open.
   unknown=$(grep -noE 'github\.com/jamfoxhq/[A-Za-z0-9._-]+' "$file" |
-    grep -vE ':github\.com/jamfoxhq/(jamfox-rs|jamfox-ts|jamfox-cli|starter)(\.git)?$' || true)
+    grep -vE ':github\.com/jamfoxhq/(jamfox-rs|jamfox-ts|jamfox-cli|docs-kit|starter)(\.git)?$' || true)
   if [ -n "$unknown" ]; then
     printf '%s\n' "$unknown" | while IFS= read -r hit; do
       printf '%s:%s names %s, which is none of the repositories AGENTS.md lists\n' "$file" "${hit%%:*}" "${hit#*:}" >&2
