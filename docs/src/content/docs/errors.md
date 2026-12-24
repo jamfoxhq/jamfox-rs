@@ -25,17 +25,17 @@ so `?` turns it into an [`Error`](/actor/#error) in `start` and `resume`.
 | Variant              | Fields                          | Returned by                                     | When                                                                 |
 | -------------------- | ------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------- |
 | `ValueTooBig`        | `collection`, `key`, `size`     | `Store::set`                                    | the value is more than the store keeps in one row, 4 KiB             |
-| `NameTooLong`        | `collection`, `key` (sizes)     | `Store::set`                                    | the collection's name or the key is past 256 bytes                   |
+| `NameTooLong`        | `collection`, `key` (sizes)     | `Store::set`, `Ctx::set_repeating_timer`        | the collection's name or the key, or the timer's name, is past 256 bytes |
 | `ReservedCollection` | `collection`                    | `Store::set`, `delete`, `delete_prefix`         | the collection's name begins `sdk:` or `jamfox:`                     |
 | `Unwritable`         | `what`, `reason`                | `Store::set`, the sends, `Stub::new`            | serde could not write the value, the message or a `json` key         |
 | `ValueDoesNotFit`    | `collection`, `key`, `ty`, `reason` | `Store::get`, `Store::list`                 | the stored value does not read as the type asked for                 |
-| `Refused`            | `collection`, `key`, `code`     | `Store::set`                                    | the runtime refused the row for a reason this build does not know    |
+| `Refused`            | `collection`, `key`, `code`     | `Store::set`, `Ctx::set_repeating_timer`        | the runtime refused the row for a reason this build does not know    |
 | `KindTooLong`        | `kind`, `size`, `limit`         | the sends                                       | the message's kind is past `KIND_LIMIT`, 256 bytes                   |
 | `PayloadTooBig`      | `kind`, `size`, `limit`         | the sends                                       | the payload is past `PAYLOAD_LIMIT`, 64 KiB                          |
 | `MetaTooBig`         | `kind`, `size`, `limit`         | `Ctx::send_to_with`                             | the meta is past `META_LIMIT`, 256 bytes                             |
 | `NoKind`             | `what`                          | the sends                                       | the value has no name to be its kind, such as a number or a `Vec`    |
 | `EmptyKind`          |                                 | the sends                                       | the kind is empty, as `#[serde(rename = "")]` makes it               |
-| `ZeroPeriod`         | `timer`                         | `Timer::repeat`                                 | the period is zero                                                   |
+| `ZeroPeriod`         | `timer`                         | `Timer::repeat`, `Ctx::set_repeating_timer`     | the period is zero                                                   |
 | `NotAKey`            | `actor_type`, `key`             | `Stub::new`, `RustName::new`                    | the key's text is not 1 to 64 of `A-Z`, `a-z`, `0-9`, `-` and `_`    |
 | `KeyUnread`          | `actor_type`, `key`             | `Stub::new`, `RustName::new`                    | the key type does not read back the key it writes                    |
 | `NotAPlayerId`       | `size`, `limit`                 | `PlayerId`'s `FromStr` and `TryFrom<String>`    | the text is empty or longer than 64 bytes                            |

@@ -472,8 +472,12 @@ and one with `#[serde(tag)]` fails the start.
 
 ## A game that ticks
 
-- A timer drives the tick, and `timer.repeat(ctx, period)` keeps its phase
-  ([Timers: Repeating](/timers/#repeating)).
+- A repeating timer drives the tick: `setup.set_repeating_timer("tick", period)` in `resume`,
+  which runs on every instance and does nothing while the tick stands. The SDK sets it again after
+  each firing, on its rhythm, and an actor that was away fires once rather than catching up
+  ([Timers: Repeating](/timers/#repeating)). Don't keep a tick by hand from `start`: the first
+  firing handled without setting it again stops it for good
+  ([The tick that stops](/timers/#the-tick-that-stops)).
 - Commands queue orders in small rows of their own, or in a small state, and the tick applies them,
   so a command writes a few bytes and the tick writes what it changed.
 - A tick with more work than one quantum's fuel returns `Next::Again` between parts
