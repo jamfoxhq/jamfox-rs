@@ -18,18 +18,20 @@ instead ([Asking the platform](/platform/)).
 
 Two rules apply, and they differ:
 
-- **Every id an actor is given outside a test is 1 to 64 of `A-Z`, `a-z`, `0-9`, `-` and `_`.**
-  Jamfox issues ids of no other form, and `jamfox serve` ends a page whose `?player=` is of another
-  form. So a real player's id is always a valid key, and `key PlayerId` stubs to it always work
+- **Every id an actor is given as a player is 1 to 64 of `A-Z`, `a-z`, `0-9`, `-` and `_`.**
+  Jamfox issues ids of no other form, `jamfox serve` ends a page whose `?player=` is of another
+  form, and `jamfox test` fails a test that connects a player by one. So a player's id is always a
+  valid key, and `key PlayerId` stubs to it always work
   ([Players and pages](https://docs.jamfox.com/concepts/players-and-pages/#what-an-actor-knows-about-a-player)).
 - **A `PlayerId` itself checks only the length: 1 to 64 bytes of any text.** Parsing, `try_from`
   and deserializing all take `"bad id!"` or `"é"`, and refuse only an empty text and one longer
   than 64 bytes. So a `PlayerId` read out of a command or a row may be of a form no real player
   has, and a stub keyed by it then fails with `Misuse::NotAKey`.
 
-A test's `connect` checks only the length too ([Testing](/testing/#worldactor)), so a test can
-hand an actor an id no real player has. Name a test's players by ids of the real form, such as
-`alice` or `p-1`, unless that is what the test is about.
+A test's players are held to the first rule: a test that connects a player by an id of another
+form, such as `"bob smith"`, fails at that call ([Testing](/testing/#worldactor)), so name them by
+ids such as `alice` or `p-1`. A test can still hand an actor a `PlayerId` no real player has, in a
+command or a message, to test what the actor makes of one.
 
 Where one comes from:
 
