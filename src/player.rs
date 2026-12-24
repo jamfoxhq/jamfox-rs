@@ -162,7 +162,12 @@ impl<'de> Deserialize<'de> for PlayerId {
 /// document without one does not read, and the lookup is answered
 /// [`Unavailable`](ProfileError::Unavailable) rather than with a blank name; a member added later
 /// takes its default when the platform leaves it out.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+///
+/// Only the SDK makes one, from the platform's document; a test makes one with
+/// [`jamfox::test::profile`](crate::test::profile), to answer a lookup with. It serializes as that
+/// document, a map of its fields by name, which is what lets
+/// [`Reply::found`](crate::test::Reply::found) take it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Profile {
     /// The player's handle: the public name they are known by, on Jamfox and in every game, which
@@ -172,8 +177,9 @@ pub struct Profile {
     /// The platform guarantees its shape: 1 to 40 bytes, each a lowercase ASCII letter, a digit or
     /// a hyphen, the first a letter or a digit. A handle is also the slug of the player's personal
     /// team, which games are named under, so it keeps a slug's rule. A game may rely on it, for
-    /// instance to know a row holding a handle always fits the store. `jamfox serve` and
-    /// `jamfox::test::reply` give whatever they are told, so a test can still hand a game another.
+    /// instance to know a row holding a handle always fits the store. `jamfox serve`,
+    /// `jamfox::test::profile` and `jamfox::test::reply` take whatever they are told, so a test can
+    /// still hand a game another.
     pub handle: String,
 }
 

@@ -43,7 +43,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::Store;
+use crate::{Profile, Store};
 
 /// Moves the test's clock `by` forward. A test's clock reads one instant until something moves it,
 /// as an actor's reads its quantum's instant, so code that reads the clock twice reads the same
@@ -101,6 +101,27 @@ pub fn assets(actor_type: &str) {
 pub fn store() -> Store {
     crate::sys::test_store();
     Store::new()
+}
+
+/// A [`Profile`] whose handle is `handle`, for [`Reply::found`] to answer a profile's lookup with,
+/// so that a test names the profile's fields in Rust, where a misspelt one fails to compile, rather
+/// than in JSON. Any text is taken, a handle the platform would never give among them, so a test
+/// can hand a game one. A field `Profile` gains later takes its default here, and gets a method of
+/// its own to set it. Like [`encoded_size`], it calls nothing in the runtime, so it works on any
+/// target.
+///
+/// ```
+/// use jamfox::test::{Reply, profile};
+///
+/// let ada = profile("ada-l");
+/// assert_eq!(ada.handle, "ada-l");
+/// let reply = Reply::found(&ada);
+/// # assert_eq!(reply, Reply::found(&serde_json::json!({ "handle": "ada-l" })));
+/// ```
+pub fn profile(handle: &str) -> Profile {
+    Profile {
+        handle: handle.to_owned(),
+    }
 }
 
 /// How many bytes `value` takes as the store writes it, in the SDK's MessagePack, which is what the
@@ -501,8 +522,9 @@ impl Reply {
         Reply::new(crate::profiles::UNAVAILABLE, payload)
     }
 
-    /// A profile's lookup answered with `profile`, its JSON document, which the actor's
-    /// `on_profile` reads as a [`Profile`](crate::Profile).
+    /// A profile's lookup answered with `profile`, written as its JSON document, which the actor's
+    /// `on_profile` reads as a [`Profile`]: one [`profile`] made, or any other `Serialize`, such as
+    /// `serde_json::json!({ "handle": "ada" })`, for a document a `Profile` would not write.
     #[track_caller]
     pub fn found(profile: &impl Serialize) -> Reply {
         let document = serde_json::to_vec(profile)
@@ -598,6 +620,26 @@ mod tests {
         assert_eq!(store.get::<u32>("scores", "ada"), Ok(None));
         store.set("scores", "ada", &3).unwrap();
         assert_eq!(super::store().get::<u32>("scores", "ada"), Ok(Some(3)));
+    }
+
+    /// A profile a test makes is answered as the document the platform would send, which the
+    /// actor reads back as that same profile, any handle included.
+    #[test]
+    fn a_profile_a_test_makes_reaches_the_actor_as_itself() {
+        use super::{Reply, profile};
+
+        for handle in ["ada-l", "Not A Handle!"] {
+            let made = profile(handle);
+            let reply = Reply::found(&made);
+            assert_eq!(
+                reply,
+                Reply::found(&serde_json::json!({ "handle": handle }))
+            );
+            assert_eq!(
+                crate::profiles::reply(&reply.kind, &reply.payload),
+                Ok(made)
+            );
+        }
     }
 
     #[test]

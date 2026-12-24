@@ -114,6 +114,7 @@ run in a game's workspace, documents every item too, from the crate's own doc co
 | `reply`                 | answers a request                                              | [Testing](/testing/#answering-the-platform) |
 | `Request`               | a request: `actor`, `service`, `kind`, `payload`, `player`     | [Testing](/testing/#answering-the-platform) |
 | `Reply`                 | an answer: `found`, `not_found`, `unavailable`, `new`          | [Testing](/testing/#answering-the-platform) |
+| `profile`               | a player's profile, for `Reply::found`                         | [Testing](/testing/#answering-the-platform) |
 | `store`                 | a store of the test's own                                      | [Testing](/testing/#store-assets-and-encoded_size) |
 | `assets`                | mounts an actor type's assets                                  | [Testing](/testing/#store-assets-and-encoded_size) |
 | `encoded_size`          | how many bytes a value takes in the store                      | [Testing](/testing/#store-assets-and-encoded_size) |

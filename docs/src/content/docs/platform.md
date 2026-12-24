@@ -35,8 +35,10 @@ pub struct Profile {
 `handle` is the player's public name on Jamfox: 1 to 40 bytes of `a-z`, `0-9` and `-`, the first a
 letter or a digit. A game may rely on that shape, for instance to know a row holding a handle
 always fits. A player may change their handle, and nothing tells the actor, so ask on each
-connection. `Profile` is `#[non_exhaustive]` and only deserializes: the platform may send members
-this build does not know, which are ignored, and a game reads a `Profile` but never makes one.
+connection. `Profile` is `#[non_exhaustive]`: the platform may send members this build does not
+know, which are ignored, and a game reads a `Profile` but never makes one. A test makes one with
+`jamfox::test::profile(handle)` ([In tests](#in-tests)). It serializes as the platform's document,
+a map of its fields by name.
 
 Under `jamfox serve`, a player's handle is their id unless `--profiles` names another
 ([Running it locally: Handles](https://docs.jamfox.com/guides/running-locally/#handles)).
@@ -145,4 +147,5 @@ thousands: past 4 KiB its save crashes ([State and the store](/state/#snapshot))
 ## In tests
 
 A test is the platform: the question waits in `jamfox::test::requests()` until the test answers it
-with `jamfox::test::reply` ([Testing: Answering the platform](/testing/#answering-the-platform)).
+with `jamfox::test::reply`, such as `reply(&request, Reply::found(&profile("ada")))`
+([Testing: Answering the platform](/testing/#answering-the-platform)).

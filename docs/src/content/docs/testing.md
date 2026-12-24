@@ -43,6 +43,7 @@ crate, `use super::*;` gives the test the actor's own types instead.
 | `allow_crashes(\|\| …) -> (R, Vec<Crash>)`           | runs calls in which a crash fails nothing, and lists the crashes      |
 | `requests() -> Vec<Request>`                         | what the actors asked the platform, waiting for answers               |
 | `reply(&request, Reply)`                             | answers a request as the platform would                               |
+| `profile(handle) -> Profile`                         | a player's profile, for `Reply::found`                                |
 | `store() -> Store`                                   | a store of the test's own, for code that takes a `Store`              |
 | `assets(type)`                                       | mounts an actor type's assets at the test's `/`                       |
 | `encoded_size(&value) -> usize`                      | how many bytes a value takes in the store                             |
@@ -306,6 +307,7 @@ instead ([Testing a game](https://docs.jamfox.com/guides/testing/#running-the-te
 ```rust ignore
 pub fn requests() -> Vec<Request>;
 pub fn reply(request: &Request, reply: Reply);
+pub fn profile(handle: &str) -> Profile;
 ```
 
 The test is the platform. What the actors ask it, such as `ctx.ask_profile`, waits in `requests()`,
@@ -321,15 +323,18 @@ It is `#[non_exhaustive]`.
 
 | Constructor                     | Answers                                                               |
 | ------------------------------- | --------------------------------------------------------------------- |
-| `Reply::found(&profile)`        | a profile; `profile` is any `Serialize` written as the profile's JSON |
+| `Reply::found(&profile)`        | a profile: a `Profile` from `profile(handle)`, or any `Serialize`, written as the profile's JSON |
 | `Reply::not_found()`            | that there is no such player: `Err(ProfileError::NotFound)`           |
 | `Reply::unavailable(reason)`    | none now: `Err(ProfileError::Unavailable(reason))`                    |
 | `Reply::new(kind, payload)`     | a reply of any kind, its payload in the runtime's own encoding        |
 
-`jamfox::Profile` cannot be made, so give `Reply::found` the profile as JSON, such as
-`&serde_json::json!({ "handle": "ada" })`, or a struct of your own deriving `Serialize` with a
-`handle` field. A profile without a `handle` reaches the actor as `Unavailable`. The platform
-guarantees a handle's shape ([Asking the platform](/platform/#profile)); a test may give any.
+`jamfox::test::profile(handle)` makes the `jamfox::Profile` the actor will read, the one way a
+test makes one, and `Reply::found(&profile("ada"))` answers with it. Its fields are Rust's, so a
+misspelt one fails to compile. A field `Profile` gains later takes its default there, and gets a
+method of its own to set it. `Reply::found` also takes JSON, such as
+`&serde_json::json!({ "handle": "ada" })`, for a document a `Profile` would not write: one without
+a `handle` reaches the actor as `Unavailable`. The platform guarantees a handle's shape
+([Asking the platform](/platform/#profile)); a test may give any.
 
 ## store, assets and encoded_size
 
@@ -731,7 +736,7 @@ This drives the room on [Asking the platform](/platform/#keeping-handles-in-stat
 each arriving player's handle and sends everyone the names.
 
 ```rust no_run test_harness
-use jamfox::test::{Reply, World, reply, requests};
+use jamfox::test::{Reply, World, profile, reply, requests};
 use serde_json::json;
 
 #[test]
@@ -743,7 +748,7 @@ fn a_players_handle_replaces_their_id() {
     let asked = requests();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].player().as_deref(), Some("ada"));
-    reply(&asked[0], Reply::found(&json!({ "handle": "ada-l" })));
+    reply(&asked[0], Reply::found(&profile("ada-l")));
 
     // on_profile ran before reply returned.
     assert_eq!(ada.received()[0].read::<serde_json::Value>(), json!({ "names": { "ada": "ada-l" } }));
