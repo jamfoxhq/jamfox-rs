@@ -25,6 +25,7 @@ quantum crashes ([State: Commits](https://docs.jamfox.com/concepts/state/#commit
 | `ask_profile(&player)`                        | yes   | no      | [Asking the platform](/platform/)              |
 | `set_timer(name, at)`                         | yes   | yes     | [Timers](/timers/#setting-and-cancelling)      |
 | `cancel_timer(name) -> bool`                  | yes   | yes     | [Timers](/timers/#setting-and-cancelling)      |
+| `set_repeating_timer(name, period)`           | yes   | yes     | [Timers](/timers/#repeating)                   |
 | `timer(name) -> Option<SystemTime>`           | yes   | yes     | [Timers](/timers/#reading-timers)              |
 | `timers() -> Vec<(String, SystemTime)>`       | yes   | yes     | [Timers](/timers/#reading-timers)              |
 | `store() -> &Store`                           | yes   | yes     | [The store](/state/#the-store)                 |
@@ -77,12 +78,10 @@ enum Command {
 #[derive(Serialize)]
 struct Tick;
 
-/// Sets the tick unless it stands: from start, resume or a handler.
+/// Makes the tick repeat, which does nothing while it stands: from start, resume or a handler.
 fn arm<P>(ctx: &mut Ctx<P>) {
-    if ctx.timer("tick").is_none() {
-        let at = ctx.now() + PERIOD;
-        ctx.set_timer("tick", at);
-    }
+    ctx.set_repeating_timer("tick", PERIOD)
+        .expect("the name and PERIOD are constants the store takes");
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,6 +105,7 @@ impl Actor for Ticker {
     fn on_command(state: Pending<'_, Self>, _: PlayerId, command: Command) -> Result<(), Refusal> {
         let (_, ctx) = state.accept();
         match command {
+            // A cancel first, so that the tick starts a new rhythm a period from now.
             Command::Restart => {
                 ctx.cancel_timer("tick");
                 arm(ctx);
@@ -114,9 +114,8 @@ impl Actor for Ticker {
         Ok(())
     }
 
-    fn on_timer(&mut self, ctx: &mut Ctx, timer: Timer) -> Next {
-        // Not arm(ctx): while its handler runs, the firing's own timer still stands.
-        timer.repeat(ctx, PERIOD).expect("PERIOD is not zero");
+    fn on_timer(&mut self, ctx: &mut Ctx, _timer: Timer) -> Next {
+        // The SDK sets the tick again once this returns.
         ctx.send_all(Tick).expect("a unit struct is never too big");
         Next::Done
     }
@@ -127,10 +126,11 @@ fn main() {
 }
 ```
 
-Inside `on_timer`, the timer that fired still reads as standing, at the instant it was set for,
-until the handler returns: a guard such as `arm`'s sees it and sets nothing, and the commit then
-takes the timer down. A handler sets its own timer again with `timer.repeat` or `ctx.set_timer`
-([Timers](/timers/#a-firing)).
+A helper that sets a plain timer only if it is missing, `if ctx.timer("tick").is_none()`, is no
+way to keep a tick: inside `on_timer`, the timer that fired still reads as standing until the
+handler returns, so the guard sets nothing and the commit takes the timer down
+([Timers](/timers/#a-firing)). `set_repeating_timer` has no such trap, and `arm` above may be called
+from `on_timer` too.
 
 ## Pending
 

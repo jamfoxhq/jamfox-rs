@@ -36,7 +36,8 @@ run in a game's workspace, documents every item too, from the crate's own doc co
 | `Ctx::send_to_with`          | sends another actor a message with a meta                                  | [Messages](/messages/#sending) |
 | `Ctx::ask_profile`           | asks the platform who a player is                                          | [Asking the platform](/platform/#asking) |
 | `Ctx::set_timer`             | sets or moves a timer                                                      | [Timers](/timers/#setting-and-cancelling) |
-| `Ctx::cancel_timer`          | takes a timer down                                                         | [Timers](/timers/#setting-and-cancelling) |
+| `Ctx::cancel_timer`          | takes a timer down, and stops it repeating                                 | [Timers](/timers/#setting-and-cancelling) |
+| `Ctx::set_repeating_timer`   | makes a timer fire every period until cancelled                            | [Timers](/timers/#repeating) |
 | `Ctx::timer`                 | the instant a timer stands at                                              | [Timers](/timers/#reading-timers) |
 | `Ctx::timers`                | every timer that stands                                                    | [Timers](/timers/#reading-timers) |
 | `Ctx::store`, `store_mut`    | the actor's store                                                          | [State](/state/#the-store) |
@@ -64,7 +65,7 @@ run in a game's workspace, documents every item too, from the crate's own doc co
 | `Store::delete`              | removes a row                                                              | [State](/state/#the-store) |
 | `Store::delete_prefix`       | removes every row under a prefix                                           | [State](/state/#the-store) |
 | `Timer`                      | a firing: `name` and `at`                                                  | [Timers](/timers/#a-firing) |
-| `Timer::repeat`              | sets the timer again, keeping its phase                                    | [Timers](/timers/#repeating) |
+| `Timer::repeat`              | sets the timer again once, keeping its phase                               | [Timers](/timers/#repeating-by-hand) |
 | `Next`                       | what `on_timer` returns: `Done` or `Again`                                 | [Timers](/timers/#work-in-parts) |
 | `actor_types!`               | declares a game's actor types                                              | [Actor types](/actor-types/#actor_types) |
 | `ActorType`                  | the sealed trait `actor_types!` implements: `NAME`, `Message`, `Key`, `encode`, `decode` | [Actor types](/actor-types/#the-actortype-trait) |

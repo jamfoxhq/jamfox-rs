@@ -241,8 +241,9 @@ Collections whose names begin `jamfox:` are the runtime's, and those whose names
 SDK's. An actor may read them, and `set`, `delete` and `delete_prefix` on one return
 `Misuse::ReservedCollection`, writing nothing. `jamfox:timers` holds the timers, whose values are
 not MessagePack: read them with `ctx.timers()` ([Timers](/timers/#reading-timers)). `sdk:state`
-holds a `Snapshot` actor's state, and `sdk:held` a timer handler's change to its own timer while it
-works in parts.
+holds a `Snapshot` actor's state, `sdk:held` a timer handler's change to its own timer while it
+works in parts, and `sdk:repeating` the period of each [repeating timer](/timers/#repeating), as 8
+bytes rather than MessagePack.
 
 ### A value an earlier version wrote
 
