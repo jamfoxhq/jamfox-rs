@@ -25,6 +25,6 @@ serde_json = "1.0.151"
 serde_bytes = "0.11.19"
 
 # A workspace of its own, with its own lock, where its native tests run. The example game and the
-# test game are workspaces of their own too.
+# test games are workspaces of their own too.
 [workspace]
-exclude = ["example", "tests/answers"]
+exclude = ["example", "tests/answers", "tests/timers"]
