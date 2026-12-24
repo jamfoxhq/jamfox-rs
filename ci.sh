@@ -1,7 +1,7 @@
 #!/bin/sh
 # Everything the SDK's CI checks, as a contributor runs it: formatting, clippy natively and for
 # wasm32-wasip1, the docs with warnings denied, the tests natively and in the sandbox, the example
-# game's own tests, the test game's (tests/answers), the reference in docs/ built as a release builds it, and the documentation's
+# game's own tests, the test games' (tests/answers and tests/timers), the reference in docs/ built as a release builds it, and the documentation's
 # links. It takes `jamfox` from PATH, and builds with the Rust that jamfox ships; the reference
 # needs Node 24 and npm on PATH too.
 set -eu
@@ -13,10 +13,12 @@ eval "$env"
 cargo fmt --check
 (cd example && cargo fmt --check)
 (cd tests/answers && cargo fmt --check)
+(cd tests/timers && cargo fmt --check)
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --lib --target wasm32-wasip1 --locked -- -D warnings
 (cd example && cargo clippy --workspace --all-targets --locked -- -D warnings)
 (cd tests/answers && cargo clippy --workspace --all-targets --locked -- -D warnings)
+(cd tests/timers && cargo clippy --workspace --all-targets --locked -- -D warnings)
 RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --locked
 
 cargo test --locked
@@ -26,6 +28,9 @@ CARGO_TARGET_WASM32_WASIP1_RUNNER="jamfox exec" cargo test --locked --target was
 jamfox test example
 # What a page and a sending actor hear of a command, which only the runtime's worlds can show.
 jamfox test tests/answers
+# How a repeating timer keeps its rhythm across evictions and crashes, which only the runtime's
+# worlds can show.
+jamfox test tests/timers
 
 # The reference's samples are compiled by `cargo test` above, as doctests (src/reference.rs). Its
 # build fails on a page that breaks the docs kit's rules, and is made at the base a release's is.

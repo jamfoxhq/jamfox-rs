@@ -1,0 +1,16 @@
+# A game made for the SDK's own tests, which `jamfox test tests/timers` runs: a ticker whose timer
+# repeats, and which records every firing, so that the tests can read the rhythm the runtime keeps
+# across evictions and crashes, which only the runtime can show.
+[workspace]
+resolver = "3"
+members = ["ticker"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace.dependencies]
+jamfox = { path = "../.." }
+serde = { version = "1.0.229", features = ["derive"] }

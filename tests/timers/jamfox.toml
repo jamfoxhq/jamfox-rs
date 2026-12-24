@@ -1,0 +1,12 @@
+# The SDK's test game for repeating timers: `jamfox test tests/timers` builds its actor and runs
+# its tests.
+
+[actors.ticker]
+rust = "ticker"
+
+[ui]
+dir = "ui"
+
+[catalogue]
+title = "Timers"
+tagline = "A game for the SDK's own tests."
