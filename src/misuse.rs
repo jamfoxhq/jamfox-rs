@@ -16,7 +16,9 @@ use std::fmt;
 ///   [`send_to`](crate::Ctx::send_to) and [`send_to_with`](crate::Ctx::send_to_with)): a message
 ///   past [`KIND_LIMIT`], [`PAYLOAD_LIMIT`] or [`META_LIMIT`], a value with no name to be its
 ///   kind, or an empty one, and content that cannot be written;
-/// - [`Timer::repeat`](crate::Timer::repeat) with a period of zero;
+/// - [`Timer::repeat`](crate::Timer::repeat) and
+///   [`Ctx::set_repeating_timer`](crate::Ctx::set_repeating_timer) with a period of zero, and the
+///   latter with a name the store takes for no key;
 /// - a stub's `new(key)` ([`Stub::new`](crate::Stub::new)) with a key its type cannot have;
 /// - reading a [`PlayerId`](crate::PlayerId) from text that is none.
 ///
@@ -133,8 +135,9 @@ pub enum Misuse {
         /// serde's reason.
         reason: String,
     },
-    /// [`Timer::repeat`](crate::Timer::repeat) with a period of zero, which would set the timer
-    /// for now for ever. The timer was left as it was.
+    /// [`Timer::repeat`](crate::Timer::repeat) or
+    /// [`Ctx::set_repeating_timer`](crate::Ctx::set_repeating_timer) with a period of zero, which
+    /// would set the timer for now for ever. The timer was left as it was.
     ZeroPeriod {
         /// The timer's name.
         timer: String,

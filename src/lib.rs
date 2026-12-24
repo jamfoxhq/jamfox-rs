@@ -60,13 +60,14 @@
 //!     type Persistence = Snapshot;
 //!
 //!     // Once in the actor's life: every later instance restores the saved state instead.
-//!     fn start(setup: &mut Setup, _: String) -> Result<Self, Error> {
-//!         setup.set_timer(TICK, setup.now() + PERIOD);
+//!     fn start(_setup: &mut Setup, _: String) -> Result<Self, Error> {
 //!         Ok(Hello::default())
 //!     }
 //!
-//!     // On every instance, since a deploy may change the asset.
-//!     fn resume(&mut self, _setup: &mut Setup) -> Result<(), Error> {
+//!     // On every instance, since a deploy may change the asset. The tick repeats until it is
+//!     // cancelled, and asking for it again while it stands does nothing.
+//!     fn resume(&mut self, setup: &mut Setup) -> Result<(), Error> {
+//!         setup.set_repeating_timer(TICK, PERIOD)?;
 //!         let text = std::fs::read_to_string("/greeting.txt")
 //!             .map_err(|e| format!("open /greeting.txt: {e}"))?;
 //!         self.greeting = text.trim().to_owned();
@@ -115,7 +116,7 @@
 //!         if timer.name != TICK {
 //!             return Next::Done;
 //!         }
-//!         timer.repeat(ctx, PERIOD).expect("PERIOD is not zero");
+//!         // The SDK sets the tick again once this returns.
 //!         self.ticks += 1;
 //!         ctx.send_all(Tick { count: self.ticks })
 //!             .expect("a count is never too big");
@@ -190,7 +191,8 @@
 //! it in the batch, before that commit, hands it over again too, and its handler then runs its last
 //! part again, from what the last part way commit kept. A timer that a part way commit set or
 //! cancelled stands as that commit left it, so the SDK holds back a handler's change to its own
-//! firing's timer, a [`Timer::repeat`] included, until the handler returns `Next::Done`. Each part
+//! firing's timer, a [`Timer::repeat`] included, until the handler returns `Next::Done`, and sets
+//! a repeating timer again only then. Each part
 //! way commit keeps the held change, so a crash in a later part does not lose it, and a handler may
 //! change its own timer in any part.
 //!
@@ -268,7 +270,8 @@
 //! # Timers
 //!
 //! A timer is a name and an instant, kept by the runtime with the actor's state, so it outlives
-//! every instance. [`Ctx::set_timer`] puts one at an instant, and [`Actor::on_timer`] runs in a
+//! every instance. [`Ctx::set_timer`] puts one at an instant, [`Ctx::set_repeating_timer`] makes
+//! one fire every period until it is cancelled, and [`Actor::on_timer`] runs in a
 //! later quantum once that instant has passed: at least once, and again if its quantum crashes, or
 //! the store fails under it, before a commit finishes it. Timers that come due together arrive
 //! together, by instant and then by name, as many to a batch as [`Actor::EVENTS_PER_COMMIT`]
@@ -285,8 +288,9 @@
 //! quantum, which a handler reaches through [`Ctx::store`] and [`Ctx::store_mut`]. Collections
 //! whose names begin `jamfox:` are the runtime's, and `jamfox:timers` reads as the timers that
 //! stand. Collections whose names begin `sdk:` are this SDK's: a [`Snapshot`] actor's state is
-//! kept in `sdk:state`, and a timer's handler's change to its own timer, while it works in parts,
-//! in `sdk:held`. An actor may read either, and a write to one returns
+//! kept in `sdk:state`, a timer's handler's change to its own timer, while it works in parts, in
+//! `sdk:held`, and each repeating timer's period in `sdk:repeating`. An actor may read them, and a
+//! write to one returns
 //! [`Misuse::ReservedCollection`], writing nothing.
 //!
 //! A row is small: the store keeps a value of at most 4 KiB of MessagePack, under a collection's
@@ -714,7 +718,8 @@ pub trait Actor: Sized + 'static {
     /// cancel of its name. The commit that finishes the firing takes the timer down unless the
     /// batch has set or cancelled its name since the firing was handed over, and once the handler
     /// has returned `Next::Done` the rest of the batch reads the timer as the commit will leave it:
-    /// gone, unless the handler set it again, as [`Timer::repeat`] does. It does not run for a
+    /// gone, unless it repeats ([`Ctx::set_repeating_timer`]) or the handler set it again, as
+    /// [`Timer::repeat`] does. It does not run for a
     /// firing whose name its batch has already set or cancelled.
     ///
     /// **Work in parts.** `Next::Again` keeps the state, commits everything so far, and calls the
@@ -726,7 +731,9 @@ pub trait Actor: Sized + 'static {
     /// actor waits, commands included, so each part should be short.
     ///
     /// The SDK holds back what the handler does to its own timer, with [`Ctx::set_timer`],
-    /// [`Ctx::cancel_timer`] or [`Timer::repeat`], until the handler returns `Next::Done`: a part
+    /// [`Ctx::cancel_timer`], [`Ctx::set_repeating_timer`] or [`Timer::repeat`], until the handler
+    /// returns `Next::Done`, and sets a repeating timer the handler left alone again only then: a
+    /// part
     /// way commit that kept it would settle the firing, and a crash in a later part would then not
     /// hand it over again. The handler reads the timer as it left it all the same, and may change
     /// it in any part: each part way commit keeps the held change in the store, in `sdk:held`, so

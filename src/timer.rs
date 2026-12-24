@@ -10,7 +10,9 @@ use crate::{Ctx, Misuse};
 ///
 /// Its fields are there to be read, not assigned: [`repeat`](Timer::repeat) sets the timer named
 /// `name` again, keeping its phase by `at`, so a handler that changed either would repeat another
-/// timer, or the same one at another phase.
+/// timer, or the same one at another phase. A timer made with
+/// [`Ctx::set_repeating_timer`](crate::Ctx::set_repeating_timer) is set again by the firing as the
+/// runtime handed it over, whatever the handler does to these.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Timer {
@@ -38,12 +40,17 @@ pub enum Next {
 }
 
 impl Timer {
-    /// Sets this timer again, at `at + k * period` for the smallest `k` that lands strictly after
-    /// [`ctx.now()`](crate::Ctx::now), so a repeating timer keeps its phase however late a firing
-    /// was, and skips the firings it missed rather than running them all at once. Returns how many
-    /// it skipped, `k - 1`; or [`Misuse::ZeroPeriod`] for a zero `period`, which would set the
-    /// timer for now for ever, leaving the timer as it was. A game whose period is a constant may
-    /// `expect` it.
+    /// Sets this timer again, once, at `at + k * period` for the smallest `k` that lands strictly
+    /// after [`ctx.now()`](crate::Ctx::now), so a timer kept this way keeps its phase however late
+    /// a firing was, and skips the firings it missed rather than running them all at once. Returns
+    /// how many it skipped, `k - 1`; or [`Misuse::ZeroPeriod`] for a zero `period`, which would set
+    /// the timer for now for ever, leaving the timer as it was. A game whose period is a constant
+    /// may `expect` it.
+    ///
+    /// A timer that fires every period is better made with
+    /// [`Ctx::set_repeating_timer`](crate::Ctx::set_repeating_timer), which sets it again after
+    /// every firing by this same rule, with nothing for the handler to do or forget. This is for a
+    /// period that changes from one firing to the next.
     #[must_use = "a zero period sets nothing, and a firing whose timer is left alone takes it down"]
     pub fn repeat<P>(&self, ctx: &mut Ctx<P>, period: Duration) -> Result<u64, Misuse> {
         if period.is_zero() {
@@ -61,7 +68,7 @@ impl Timer {
 /// that skips, `k - 1`, all in nanoseconds. The arithmetic is in `u128`, so that no step
 /// overflows, and an instant past what a `u64` can count is held at its end. `period` is not zero,
 /// which [`Timer::repeat`] refuses before it gets here.
-fn next_after(at: u64, now: u64, period: u128) -> (u64, u64) {
+pub(crate) fn next_after(at: u64, now: u64, period: u128) -> (u64, u64) {
     let behind = u128::from(now.saturating_sub(at));
     // At least one step; and when a whole period or more has passed since `at`, enough to land
     // strictly after now, which is one more than the periods that fit in `behind`.
