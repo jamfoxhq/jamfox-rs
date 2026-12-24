@@ -219,17 +219,20 @@ pub struct WorldActor {
 
 impl WorldActor {
     /// `player`, connected to the actor as a page connects: the actor hears them arrive, and what
-    /// it sends them reaches [`Player::received`]. It panics if the world turns them away; a test
-    /// of that calls [`WorldActor::try_connect`].
+    /// it sends them reaches [`Player::received`]. `player` is held to the rule every player's id
+    /// is, 1 to 64 of `A-Z`, `a-z`, `0-9`, `-` and `_`, and a test naming any other id fails here.
+    /// It panics if the world turns them away; [`WorldActor::try_connect`] answers why instead.
     #[track_caller]
     pub fn connect(&self, player: &str) -> Player {
         self.try_connect(player)
             .unwrap_or_else(|refused| panic!("jamfox::test: {player} was turned away: {refused:?}"))
     }
 
-    /// [`WorldActor::connect`], answering why the world turned the player away, as a page hears it:
-    /// `BadId` for an id the runtime does not take, say. A connect to an actor whose start fails is
-    /// not turned away: the player's next [`Player::send`] answers `Broken`.
+    /// [`WorldActor::connect`], answering why the world turned the player away, as a page hears it.
+    /// A test world turns no connect away, so it answers `Ok` there; it is for code that handles a
+    /// refusal as a page's client hears one. An id no player could have fails the test, as in
+    /// `connect`, rather than being answered. A connect to an actor whose start fails is not turned
+    /// away: the player's next [`Player::send`] answers `Broken`.
     #[track_caller]
     pub fn try_connect(&self, player: &str) -> Result<Player, Undelivered> {
         let connected = call(json!({
@@ -439,7 +442,8 @@ pub enum Undelivered {
     NotRun(String),
     /// The world ended the player's stream for one of theirs that came after.
     Replaced,
-    /// A player's id the runtime does not take.
+    /// A player's id the runtime does not take. A test world never answers it: a test that names
+    /// such a player fails at the call.
     BadId,
     /// The actor was never made, its world holding as many actors as it may.
     Full,

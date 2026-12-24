@@ -81,18 +81,21 @@ pub fn evict(&self);
 
 `connect` connects `player` to the actor as a page connects: the actor hears them arrive, and what
 it sends them reaches `received()`. `player` is the player's id. Every id an actor is given
-outside a test, on Jamfox or under `jamfox serve`, is 1 to 64 of `A-Z`, `a-z`, `0-9`, `-` and `_`.
-`connect` checks only the length: it takes any text of 1 to 64 bytes, such as `"bad id!"`, and
-turns an empty or longer one away as `BadId`. So use ids of the real form, such as `"alice"`,
-unless the test is about an id no real player has ([Players and views](/players/#playerid)). `connect` panics if the world turns the player away; `try_connect` returns
-why instead. One player may connect to several actors, each `Player` a stub of its own. Connecting
-a player to an actor they are connected to already panics, saying so; `disconnect` first.
+outside a test, on Jamfox or under `jamfox serve`, is 1 to 64 of `A-Z`, `a-z`, `0-9`, `-` and `_`,
+and a test's players are held to the same rule, so a test meets only players production could. A
+test that names a player by any other id, in `connect`, `try_connect` or any other call, fails at
+that call, saying
+`jamfox::test: "bob smith" is not an id a player could have: a player is 1 to 64 of A-Z, a-z, 0-9, '-' and '_'`
+([Players and views](/players/#playerid)). One player may connect to several actors, each `Player`
+a stub of its own. Connecting a player to an actor they are connected to already panics, saying so;
+`disconnect` first.
 
-In a test world, `BadId` is the one reason a connect is turned away at once. A connect to an actor
-whose start fails returns a `Player`, and its `send` returns `Err(Undelivered::Broken)` (inside
-`allow_crashes`: outside it, the failed start fails the test at the connect). A connect that would
-make a new actor in a world holding as many actors as it may also returns a `Player`, whose `send`
-then panics as not handled.
+`connect` panics if the world turns the player away; `try_connect` returns why instead. A test
+world turns no connect away, so `try_connect` returns `Ok` there; it is for code that
+handles a refusal as a page's client hears one. A connect to an actor whose start fails returns a
+`Player`, and its `send` returns `Err(Undelivered::Broken)` (inside `allow_crashes`: outside it,
+the failed start fails the test at the connect). A connect that would make a new actor in a world
+holding as many actors as it may also returns a `Player`, whose `send` then panics as not handled.
 
 `evict` stops the actor's instance, as a crash or an idle release does: its store, its timers and
 its players stay, and the next event starts a new instance from them. Its players should not be
@@ -181,8 +184,9 @@ hears it:
 `Undelivered` is `#[non_exhaustive]`, so a `match` needs an arm for the rest. It implements
 `std::error::Error`, so `?` passes it on from a test that returns a `Result`.
 
-A test meets `Ended`, `NotRun`, `Failed`, `Broken` and `BadId`. The others are what a page's client is told
-in production; a test world does not give them.
+A test meets `Ended`, `NotRun`, `Failed` and `Broken`. The others are what a page's client is told
+in production; a test world does not give them. A test world never answers `BadId`, since a test
+naming an id no real player has fails at the call instead.
 
 An ended actor is deleted once every message it sent has been answered, and only then does its
 key make a fresh actor. One that sent nothing is deleted at once: a player who connects to its key
