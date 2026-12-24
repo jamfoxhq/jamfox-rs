@@ -4,7 +4,7 @@ description: What the jamfox crate is, the dependency line that pins it, the sha
 ---
 
 The `jamfox` crate is the Rust SDK: you write each of a game's actor types with it. This reference
-covers its API, version 0.3.0, the tag `v0.3.0`. The platform's own behaviour, what happens at a
+covers its API, version 0.3.1, the tag `v0.3.1`. The platform's own behaviour, what happens at a
 limit, on a crash or to a page, is in the [guide](https://docs.jamfox.com/), and these pages link to
 it rather than repeat it.
 
@@ -14,7 +14,7 @@ Name the SDK in the workspace's `Cargo.toml` by its git address and a tag, with 
 
 ```toml
 [workspace.dependencies]
-jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.3.0" }
+jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.3.1" }
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -120,7 +120,7 @@ fn main() {
 
 For a whole game built this way, clone the [starter](https://github.com/jamfoxhq/starter): rock,
 paper, scissors for two, with its tests. The SDK's repository has an
-[example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.3.0/example) of two actor types that
+[example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.3.1/example) of two actor types that
 message each other: a lobby and the tables it opens.
 
 ## Words these pages use
