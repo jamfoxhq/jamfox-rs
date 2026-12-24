@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::ops::Deref;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
@@ -54,6 +54,11 @@ pub struct Ctx<P = Handling> {
     /// its last commit, and a crash discards the instance, so from then on this instance knows the
     /// row is not there unless it writes it.
     held_unread: bool,
+    /// The period, in nanoseconds, of each repeating timer, by name, as [`REPEATING`] holds them:
+    /// `None` until this instance first needs them, then read whole and kept up to date as the
+    /// instance writes the rows. Only this instance writes them, and a crash discards it, so the
+    /// copy never goes stale.
+    repeating: Option<BTreeMap<String, u64>>,
     /// Whether the actor has ended itself in this batch.
     ended: bool,
     /// Whose `Ctx` this is, which is in the type alone.
@@ -72,6 +77,7 @@ impl<P> Ctx<P> {
             firing: None,
             held: None,
             held_unread: true,
+            repeating: None,
             ended: false,
             kind: PhantomData,
         }
@@ -88,6 +94,7 @@ impl<P> Ctx<P> {
             firing,
             held,
             held_unread,
+            repeating,
             ended,
             kind: _,
         } = self;
@@ -100,6 +107,7 @@ impl<P> Ctx<P> {
             firing,
             held,
             held_unread,
+            repeating,
             ended,
             kind: PhantomData,
         }
@@ -156,11 +164,70 @@ impl<P> Ctx<P> {
         self.change_timer(name, Some(at));
     }
 
-    /// Takes timer `name` down, and says whether one stood, counting this batch's own changes.
+    /// Takes timer `name` down, and says whether one stood, counting this batch's own changes. A
+    /// [repeating](Ctx::set_repeating_timer) timer stops repeating too, for good.
     pub fn cancel_timer(&mut self, name: &str) -> bool {
         let stood = self.timer(name).is_some();
+        if self.periods().remove(name).is_some() {
+            sys::delete(REPEATING, name);
+        }
         self.change_timer(name, None);
         stood
+    }
+
+    /// Makes timer `name` fire every `period` until it is cancelled, the SDK setting it again
+    /// after each firing, in the commit that finishes it.
+    ///
+    /// The first firing is due `period` from now. After each firing, once the handler returns
+    /// [`Next::Done`] without having set or cancelled the timer itself, the SDK sets it at
+    /// `timer.at + k * period` for the smallest `k` that lands strictly after
+    /// [`now`](Ctx::now), as [`Timer::repeat`] does: so it keeps its rhythm however late a firing
+    /// was, and an actor that missed many firings, evicted or busy, fires once and then on the
+    /// next firing of its rhythm, never once for each it missed.
+    ///
+    /// Calling it again with the same `period` while the timer stands does nothing, so `start`,
+    /// `resume` and any handler may all call it, and the rhythm is kept. With another period, or
+    /// for a name that stands as an ordinary timer, the timer is set `period` from now and repeats
+    /// by the new period from then on. [`set_timer`](Ctx::set_timer) moves its next firing and it
+    /// repeats from there, and [`cancel_timer`](Ctx::cancel_timer) stops it for good.
+    ///
+    /// That it repeats, and by what period, is kept in the store, in the SDK's collection
+    /// `sdk:repeating`, under the timer's name, so it outlives every instance as the timer does. A
+    /// zero `period` returns [`Misuse::ZeroPeriod`], a name longer than the store takes for a key,
+    /// 256 bytes, [`Misuse::NameTooLong`], and a refusal of the row this build does not know
+    /// [`Misuse::Refused`]; each changes nothing. A game whose name and period are constants may
+    /// `expect` it in a handler, and `resume` may pass it on with `?`.
+    ///
+    /// ```no_run
+    /// # use jamfox::{Error, Setup};
+    /// # use std::time::Duration;
+    /// # fn resume(setup: &mut Setup) -> Result<(), Error> {
+    /// setup.set_repeating_timer("tick", Duration::from_secs(1))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use = "a zero period or a name too long for the store sets nothing"]
+    pub fn set_repeating_timer(&mut self, name: &str, period: Duration) -> Result<(), Misuse> {
+        if period.is_zero() {
+            return Err(Misuse::ZeroPeriod {
+                timer: name.to_owned(),
+            });
+        }
+        let period = u64::try_from(period.as_nanos()).unwrap_or(u64::MAX);
+        if self.periods().get(name) == Some(&period) && self.timer(name).is_some() {
+            return Ok(());
+        }
+        keep_period(name, period)?;
+        self.periods().insert(name.to_owned(), period);
+        let at = frame::ns(self.now()).saturating_add(period);
+        self.change_timer(name, Some(at));
+        Ok(())
+    }
+
+    /// The periods of the repeating timers, read from [`REPEATING`] the first time this instance
+    /// needs them.
+    fn periods(&mut self) -> &mut BTreeMap<String, u64> {
+        self.repeating.get_or_insert_with(read_periods)
     }
 
     /// Sets timer `name` at `at`, or cancels it with `None`: at once, or, for the timer whose
@@ -395,6 +462,16 @@ impl Ctx {
         self.firing = None;
         if let Some(at) = self.held.take() {
             self.tell_timer(&name, at);
+        } else if let Some(period) = self.periods().get(&name).copied()
+            && !self.ended
+        {
+            // A repeating timer the handler left alone is set again here, in the commit that
+            // finishes the firing, so no crash or eviction can come between the firing and the
+            // next. The instant is counted from the one it was set for, and from the clock as the
+            // last part left it.
+            let (next, _) = crate::timer::next_after(set_for, frame::ns(self.now()), period.into());
+            self.tell_timer(&name, Some(next));
+            self.overlay.insert(name.clone(), Some(next));
         }
         // The change is told now, in the commit that finishes the firing, so the row goes with it.
         if stored {
@@ -562,6 +639,43 @@ impl Ctx {
     }
 }
 
+/// Where the SDK keeps the period of each repeating timer: a collection of the SDK's own, a row for
+/// each, under the timer's name, whose value is the period in nanoseconds as 8 bytes little-endian,
+/// as the runtime writes a timer's instant. A timer stays repeating for as long as its row stands.
+const REPEATING: &str = "sdk:repeating";
+
+/// Keeps `period`, in nanoseconds, as the period of the repeating timer `name`. A name the store
+/// takes for no key is the game's to shorten; the value, 8 bytes, is never too big for a row.
+fn keep_period(name: &str, period: u64) -> Result<(), Misuse> {
+    sys::set(REPEATING, name, &period.to_le_bytes()).map_err(|refused| match refused {
+        Refused::Name => Misuse::NameTooLong {
+            collection: REPEATING.len(),
+            key: name.len(),
+        },
+        Refused::Value => panic!(
+            "jamfox: the runtime refused 8 bytes as too big for a row; the runtime and this SDK \
+             disagree about the ABI, so rebuild the game against this runtime"
+        ),
+        Refused::Other(code) => Misuse::Refused {
+            collection: REPEATING.to_owned(),
+            key: name.to_owned(),
+            code,
+        },
+    })
+}
+
+/// Every repeating timer's period, as [`REPEATING`] holds them. Only the SDK writes the rows, so a
+/// row that is not 8 bytes is one an SDK of another shape wrote, and is passed over: its timer
+/// fires once more, as an ordinary timer, and stops.
+fn read_periods() -> BTreeMap<String, u64> {
+    sys::rows(REPEATING, "")
+        .filter_map(|(name, value)| {
+            let period = u64::from_le_bytes(value.try_into().ok()?);
+            (period > 0).then_some((name, period))
+        })
+        .collect()
+}
+
 /// Where a part way commit keeps the change a firing's handler made to its own timer: a collection
 /// of the SDK's own, under the empty key, since only one firing can be part way at a time.
 const HELD: &str = "sdk:held";
@@ -678,9 +792,8 @@ fn overlaid(
 /// # #[derive(serde::Deserialize)] enum Command {}
 ///
 /// fn arm<P>(ctx: &mut Ctx<P>) {
-///     if ctx.timer("tick").is_none() {
-///         ctx.set_timer("tick", ctx.now() + Duration::from_secs(10));
-///     }
+///     ctx.set_repeating_timer("tick", Duration::from_secs(10))
+///         .expect("the name and the period are constants the store takes");
 /// }
 ///
 /// #[derive(serde::Serialize, serde::Deserialize)]
@@ -702,10 +815,9 @@ fn overlaid(
 ///     fn on_command(_: Pending<'_, Self>, _: PlayerId, command: Command) -> Result<(), Refusal> {
 ///         match command {}
 ///     }
-///     fn on_timer(&mut self, ctx: &mut Ctx, timer: Timer) -> Next {
-///         // Not arm(ctx): the firing's own timer stands until its handler returns, so arm would
-///         // see it and set nothing, and the commit would take it down.
-///         timer.repeat(ctx, Duration::from_secs(10)).expect("the period is not zero");
+///     fn on_timer(&mut self, ctx: &mut Ctx, _: Timer) -> Next {
+///         // The tick repeats, so the SDK sets it again once this returns, and arm(ctx) here
+///         // would find it standing and do nothing.
 ///         Next::Done
 ///     }
 /// }
@@ -983,6 +1095,7 @@ impl<P> Ctx<P> {
         };
         Ctx {
             held_unread: false,
+            repeating: Some(BTreeMap::new()),
             ..Ctx::new(Channel::unattached(), start)
         }
     }
@@ -1344,5 +1457,278 @@ mod tests {
         let mut ctx: Ctx = Ctx::unattached();
         assert_eq!(ctx.send_all(5), Err(Misuse::NoKind { what: "a number" }));
         assert!(ctx.written().is_empty());
+    }
+
+    /// What a timer's handler does to its own timer, in [`Ticking`].
+    #[derive(Clone, Copy)]
+    enum Does {
+        Nothing,
+        Move(u64),
+        // A cancel reaches the store, so only the tests `jamfox exec` runs use it.
+        #[cfg_attr(not(all(target_arch = "wasm32", target_os = "wasi")), allow(dead_code))]
+        Cancel,
+        End,
+    }
+
+    struct Ticking {
+        does: Does,
+    }
+
+    crate::actor_types! { TickingType = "ticking": crate::Nothing, key String; }
+    impl Actor for Ticking {
+        type Command = ();
+        type Type = TickingType;
+        type Persistence = Manual;
+
+        fn start(_: &mut crate::Setup, _: String) -> Result<Self, Error> {
+            Ok(Ticking {
+                does: Does::Nothing,
+            })
+        }
+
+        fn on_command(_: Pending<'_, Self>, _: PlayerId, (): ()) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn on_timer(&mut self, ctx: &mut Ctx, timer: Timer) -> Next {
+            match self.does {
+                Does::Nothing => {}
+                Does::Move(at) => ctx.set_timer(&timer.name, frame::time(at)),
+                Does::Cancel => {
+                    ctx.cancel_timer(&timer.name);
+                }
+                Does::End => ctx.end(),
+            }
+            Next::Done
+        }
+    }
+
+    const SECOND: u64 = 1_000_000_000;
+
+    /// A `Set` of timer `name` to `at`, as the outbox holds it.
+    fn set(name: &str, at: u64) -> Vec<u8> {
+        let payload = Payload::default().text(name).u64(at).into_bytes();
+        Out {
+            to: &[Address::jamfox(TIMERS)],
+            kind: SET,
+            meta: &[],
+            payload: &payload,
+        }
+        .encode()
+    }
+
+    /// Hands `ticking` a firing of `name`, set for `at`, in a `Ctx` that knows `name` repeats every
+    /// `period` nanoseconds, and returns what it wrote and the instant the rest of the batch reads.
+    fn fire_repeating(does: Does, name: &str, at: u64, period: u64) -> (Vec<u8>, Option<u64>) {
+        let mut ctx: Ctx = Ctx::unattached();
+        ctx.repeating = Some(BTreeMap::from([(name.to_owned(), period)]));
+        let timer = Timer {
+            name: name.to_owned(),
+            at: frame::time(at),
+        };
+        ctx.fire(&mut Ticking { does }, timer, &mut ());
+        let reads = ctx.timer(name).map(frame::ns);
+        (ctx.written(), reads)
+    }
+
+    /// The SDK sets a repeating timer its handler left alone again, on the rhythm of the instant it
+    /// was set for, at the first instant of it after now; and the rest of the batch reads it there.
+    #[test]
+    fn a_repeating_timer_left_alone_is_set_again_on_its_rhythm() {
+        // Set for 2.5 periods ago, so the next on its rhythm is half a period from now.
+        let at = frame::ns(SystemTime::now()) - 25 * SECOND;
+        let (written, reads) = fire_repeating(Does::Nothing, "tick", at, 10 * SECOND);
+        assert_eq!(written, set("tick", at + 30 * SECOND));
+        assert_eq!(reads, Some(at + 30 * SECOND));
+    }
+
+    /// An actor that missed an hour of a ten-second timer, evicted or busy, fires once, and the next
+    /// firing is the next on its rhythm after now, not one for each it missed.
+    #[test]
+    fn a_repeating_timer_an_hour_behind_fires_once_and_rejoins_its_rhythm() {
+        let at = frame::ns(SystemTime::now()) - 3_605 * SECOND;
+        let (written, _) = fire_repeating(Does::Nothing, "tick", at, 10 * SECOND);
+        assert_eq!(written, set("tick", at + 3_610 * SECOND));
+    }
+
+    /// A handler that moves its own repeating timer puts it where it says, and it repeats from
+    /// there: the SDK adds nothing of its own.
+    #[test]
+    fn a_repeating_timer_its_handler_moved_stands_where_the_handler_put_it() {
+        let at = frame::ns(SystemTime::now());
+        let (written, reads) = fire_repeating(Does::Move(at + 3 * SECOND), "tick", at, SECOND);
+        assert_eq!(written, set("tick", at + 3 * SECOND));
+        assert_eq!(reads, Some(at + 3 * SECOND));
+    }
+
+    /// An actor that ended itself in its timer's handler has no next firing to set.
+    #[test]
+    fn a_repeating_timer_whose_handler_ended_the_actor_is_not_set_again() {
+        let at = frame::ns(SystemTime::now());
+        let (written, reads) = fire_repeating(Does::End, "tick", at, SECOND);
+        let end = Out {
+            to: &[Address::jamfox(ACTOR_SERVICE)],
+            kind: END,
+            meta: &[],
+            payload: &[],
+        }
+        .encode();
+        assert_eq!(written, end);
+        assert_eq!(reads, None);
+    }
+
+    /// A timer that does not repeat is left to the commit to take down.
+    #[test]
+    fn a_timer_that_does_not_repeat_is_not_set_again() {
+        let at = frame::ns(SystemTime::now());
+        let mut ctx: Ctx = Ctx::unattached();
+        let timer = Timer {
+            name: "once".to_owned(),
+            at: frame::time(at),
+        };
+        ctx.fire(
+            &mut Ticking {
+                does: Does::Nothing,
+            },
+            timer,
+            &mut (),
+        );
+        assert!(ctx.written().is_empty());
+        assert_eq!(ctx.timer("once"), None);
+    }
+
+    #[test]
+    fn a_zero_period_is_misuse_and_sets_nothing() {
+        let mut ctx: Ctx = Ctx::unattached();
+        let misuse = ctx.set_repeating_timer("tick", Duration::ZERO).unwrap_err();
+        assert_eq!(
+            misuse,
+            Misuse::ZeroPeriod {
+                timer: "tick".to_owned()
+            }
+        );
+        assert!(ctx.written().is_empty());
+    }
+
+    /// Tests of what reaches the store, which only `jamfox exec` can give a test.
+    #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
+    mod stored {
+        use super::*;
+
+        /// A `Ctx` as a fresh instance has it, which reads the repeating timers from the store.
+        fn fresh() -> Ctx {
+            crate::test::store();
+            Ctx {
+                repeating: None,
+                ..Ctx::unattached()
+            }
+        }
+
+        fn cancel(name: &str) -> Vec<u8> {
+            let payload = Payload::default().text(name).into_bytes();
+            Out {
+                to: &[Address::jamfox(TIMERS)],
+                kind: CANCEL,
+                meta: &[],
+                payload: &payload,
+            }
+            .encode()
+        }
+
+        fn period(name: &str) -> Option<Vec<u8>> {
+            sys::get(REPEATING, name)
+        }
+
+        /// The first call sets the timer a period from now and keeps the period; a second with the
+        /// same period, while the timer stands, does nothing; one with another period sets it
+        /// again; and a cancel takes both the timer and the period down.
+        #[test]
+        fn a_repeating_timer_is_set_once_reset_by_a_new_period_and_cancelled_for_good() {
+            let mut ctx = fresh();
+            let now = frame::ns(ctx.now());
+
+            ctx.set_repeating_timer("idem", Duration::from_secs(10))
+                .unwrap();
+            ctx.set_repeating_timer("idem", Duration::from_secs(10))
+                .unwrap();
+            assert_eq!(ctx.written(), set("idem", now + 10 * SECOND));
+            assert_eq!(period("idem"), Some((10 * SECOND).to_le_bytes().to_vec()));
+
+            ctx.set_repeating_timer("idem", Duration::from_secs(3))
+                .unwrap();
+            let reset = [
+                set("idem", now + 10 * SECOND),
+                set("idem", now + 3 * SECOND),
+            ];
+            assert_eq!(ctx.written(), reset.concat());
+            assert_eq!(period("idem"), Some((3 * SECOND).to_le_bytes().to_vec()));
+
+            assert!(ctx.cancel_timer("idem"));
+            assert_eq!(ctx.written(), [reset.concat(), cancel("idem")].concat());
+            assert_eq!(period("idem"), None);
+            assert_eq!(fresh().periods().get("idem"), None);
+        }
+
+        /// The period is in the store, so a later instance, which knows nothing of the one that set
+        /// it, sets the timer again after its firing.
+        #[test]
+        fn a_later_instance_repeats_the_timer_by_the_stored_period() {
+            let mut ctx = fresh();
+            ctx.set_repeating_timer("later", Duration::from_secs(10))
+                .unwrap();
+
+            let mut later = fresh();
+            let at = frame::ns(later.now());
+            let timer = Timer {
+                name: "later".to_owned(),
+                at: frame::time(at),
+            };
+            later.fire(
+                &mut Ticking {
+                    does: Does::Nothing,
+                },
+                timer,
+                &mut (),
+            );
+            assert_eq!(later.written(), set("later", at + 10 * SECOND));
+        }
+
+        /// A handler that cancels its own repeating timer stops it for good: it is cancelled and
+        /// not set again, and its period goes.
+        #[test]
+        fn a_repeating_timer_its_handler_cancelled_stops_for_good() {
+            let mut ctx = fresh();
+            ctx.set_repeating_timer("stop", Duration::from_secs(10))
+                .unwrap();
+            let armed = ctx.written();
+
+            // In the batch after the one that set it.
+            ctx.overlay.clear();
+            let at = frame::ns(ctx.now());
+            let timer = Timer {
+                name: "stop".to_owned(),
+                at: frame::time(at),
+            };
+            ctx.fire(&mut Ticking { does: Does::Cancel }, timer, &mut ());
+            assert_eq!(ctx.written(), [armed, cancel("stop")].concat());
+            assert_eq!(ctx.timer("stop"), None);
+            assert_eq!(period("stop"), None);
+        }
+
+        /// A name the store takes for no key sets nothing, and says why.
+        #[test]
+        fn a_name_too_long_for_the_store_is_misuse_and_sets_nothing() {
+            let mut ctx = fresh();
+            let name = "x".repeat(300);
+            assert_eq!(
+                ctx.set_repeating_timer(&name, Duration::from_secs(1)),
+                Err(Misuse::NameTooLong {
+                    collection: REPEATING.len(),
+                    key: 300,
+                })
+            );
+            assert!(ctx.written().is_empty());
+            assert_eq!(ctx.timer(&name), None);
+        }
     }
 }

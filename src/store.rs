@@ -35,9 +35,10 @@ use crate::sys::{self, Refused};
 /// Collections whose names begin `jamfox:` are the runtime's. `jamfox:timers` reads as the timers
 /// that stand, but its values are instants as 8 bytes, not MessagePack, so
 /// [`Ctx::timers`](crate::Ctx::timers) is the way to read it. Collections whose names begin `sdk:`
-/// are this SDK's: a [`Snapshot`](crate::Snapshot) actor's state is kept in `sdk:state`, and a
-/// timer's handler's change to its own timer, while it works in parts, in `sdk:held`. An actor
-/// may read either, and a write to one returns [`Misuse::ReservedCollection`], writing nothing.
+/// are this SDK's: a [`Snapshot`](crate::Snapshot) actor's state is kept in `sdk:state`, a
+/// timer's handler's change to its own timer, while it works in parts, in `sdk:held`, and each
+/// [repeating](crate::Ctx::set_repeating_timer) timer's period in `sdk:repeating`. An actor may
+/// read them, and a write to one returns [`Misuse::ReservedCollection`], writing nothing.
 pub struct Store {
     _private: (),
 }

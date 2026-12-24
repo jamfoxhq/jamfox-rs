@@ -50,7 +50,7 @@ pub trait Persistence<A>: Keep<A> {}
 /// A firing is never dropped, so one whose [`on_timer`](crate::Actor::on_timer) grows the state
 /// past 4 KiB stalls: it is tried again, alone and further off each time, from the state the last
 /// commit kept, and crashes again at every try for as long as the handler grows the state the same
-/// way. Neither its work nor a [`repeat`](crate::Timer::repeat) it made ever commits, while the
+/// way. Neither its work nor its timer's next firing ever commits, while the
 /// actor's other events go on between the tries.
 ///
 /// To tell whether a quantum changed the state, the SDK encodes the whole state at the end of
