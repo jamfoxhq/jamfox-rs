@@ -1206,7 +1206,18 @@ mod tests {
             return;
         }
         let me = std::env::current_exe().expect("a test knows where its binary is");
-        let run = std::process::Command::new(me)
+        // The abort would otherwise leave a core file wherever the system writes them, often the
+        // directory the tests run in, so on Unix the binary runs through a shell that sets the
+        // core size limit to 0 first.
+        #[cfg(unix)]
+        let mut run = {
+            let mut sh = std::process::Command::new("sh");
+            sh.args(["-c", "ulimit -c 0 && exec \"$0\" \"$@\""]).arg(me);
+            sh
+        };
+        #[cfg(not(unix))]
+        let mut run = std::process::Command::new(me);
+        let run = run
             .args([
                 "--exact",
                 "run::tests::unavailable_from_jamfox_actor_crashes_saying_to_update_the_jamfox_command",

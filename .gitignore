@@ -1,2 +1,5 @@
 target/
 .jamfox/
+# Core dumps from a test process that aborts, at the root where the tests run.
+/core
+/core.*
