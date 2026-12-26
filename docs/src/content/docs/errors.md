@@ -73,8 +73,8 @@ never in a timer's handler on a value that can grow ([Timers](/timers/#a-firing)
 ## Refusal
 
 `Pending::refuse` and `Pending::check` make one, and only they can, so only a command or message not
-yet accepted can be refused. `on_command` and `on_message` return it as `Err`. It is
-`#[must_use]`.
+yet accepted can be refused. `on_command` and `on_message` return it as `Err`, before `accept()`
+([Crashes the SDK causes](#crashes-the-sdk-causes)). It is `#[must_use]`.
 
 ## Crashes the SDK causes
 
@@ -90,6 +90,10 @@ It crashes the quantum when:
   without `#[serde(default)]`;
 - a timer's name is too long for the SDK to keep a handler's change to its own timer across a part
   way commit ([Timers: Work in parts](/timers/#work-in-parts)); give the timer a shorter name;
+- `on_command` or `on_message` returns `Err` after `accept()`: `jamfox: on_command returned Err
+  after accept() had taken the command, which can no longer be refused, so the quantum crashes and
+  keeps nothing it did; refuse before accept(), and return Ok(()) after it`
+  ([Commands and refusals: Refusing after accepting](/commands/#refusing-after-accepting));
 - the runtime is older than the SDK and does not take a command's answer: `jamfox: the runtime
   running this actor is older than its SDK: …; update the jamfox command to its latest release`.
   It comes at the first refusal or command that did not run, which was taken as handled

@@ -137,12 +137,15 @@ from `on_timer` too.
 `on_command` and `on_message` get a `Pending` instead of `&mut self` and `&mut Ctx`. Until the
 handler accepts, it can read the state and the `Ctx` and nothing else:
 
-| Method                                        | What it does                                                    |
-| --------------------------------------------- | --------------------------------------------------------------- |
-| `*state`, `state.field`                       | reads the state, through `Deref`                                 |
-| `state.ctx() -> &Ctx`                         | reads the clock, the players, the timers and the store           |
-| `state.accept() -> (&mut A, &mut Ctx)`        | takes the command or message; it can no longer be refused        |
-| `state.refuse(reason) -> Refusal`             | refuses it, with a reason                                        |
-| `state.check(result) -> Result<Pending, Refusal>` | refuses with an `Err`'s reason, and gives the `Pending` back on `Ok` |
+| Method                                              | What it does                                                         |
+| --------------------------------------------------- | -------------------------------------------------------------------- |
+| `*state`, `state.field`                             | reads the state, through `Deref`                                     |
+| `state.ctx() -> &Ctx`                               | reads the clock, the players, the timers and the store               |
+| `state.accept() -> (&mut A, &mut Ctx)`              | takes the command or message; it can no longer be refused            |
+| `state.refuse(reason) -> Refusal`                   | refuses it, with a reason; borrows the `Pending`                     |
+| `state.check(Result<T, E>) -> Result<T, Refusal>`   | hands back an `Ok`'s value, and refuses with an `Err`'s reason       |
+
+`refuse` and `check` borrow the `Pending` and `accept` consumes it; an `Err` returned after `accept`
+crashes ([Commands and refusals](/commands/#refusing-after-accepting)).
 
 [Commands and refusals](/commands/#pending) says how to use them.

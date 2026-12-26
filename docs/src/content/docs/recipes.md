@@ -158,7 +158,7 @@ mod room {
                 return Err(state.refuse("this room has not been opened yet"));
             }
             let Command::Say { text } = command;
-            let state = state.check(jamfox::within("Say.text's length", text.len(), 1..=500))?;
+            state.check(jamfox::within("Say.text's length", text.len(), 1..=500))?;
             let (_, ctx) = state.accept();
             ctx.send_all(Said { by: &player, text: &text }).expect("500 bytes and an id fit");
             Ok(())

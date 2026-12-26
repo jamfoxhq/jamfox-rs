@@ -1,6 +1,6 @@
 //! The test game's sender, `sender.main`: a player's `Burst` sends a desk five messages in one
-//! quantum, one of them a kind the desk cannot read, and whatever of them did not run, the sender
-//! tells everyone of.
+//! quantum, one of them a kind the desk cannot read, and `Late` three, one of which the desk
+//! refuses after accepting; whatever of them did not run, the sender tells everyone of.
 
 use answers_types::{Desk, Heard, Sender, SenderCommand, ToDesk};
 use jamfox::{
@@ -54,6 +54,23 @@ impl Actor for SenderGame {
                     result.expect("each message is small");
                 }
             }
+            SenderCommand::Late { desk } => {
+                let ctx = state.accept().1;
+                let to = Desk::new(desk).expect("a test names a desk's key");
+                let sent = [
+                    ctx.send_to(&to, ToDesk::Take { label: "a".into() }),
+                    ctx.send_to(
+                        &to,
+                        ToDesk::Late {
+                            label: Some("b".into()),
+                        },
+                    ),
+                    ctx.send_to(&to, ToDesk::Take { label: "c".into() }),
+                ];
+                for result in sent {
+                    result.expect("each message is small");
+                }
+            }
         }
         Ok(())
     }
@@ -84,7 +101,7 @@ mod tests {
     use std::time::Duration;
 
     use answers_types::{DeskCommand, Heard, SenderCommand, Taken};
-    use jamfox::test::{Player, World};
+    use jamfox::test::{Player, World, allow_crashes};
 
     /// What `player` heard from the sender, in order.
     fn heard(player: &Player) -> Vec<Heard> {
@@ -135,7 +152,7 @@ mod tests {
                     "actor/desk.main",
                     "Fly",
                     "not run: the game could not read this message: no handler for message Fly; \
-                     this game takes Take, Refuse",
+                     this game takes Take, Refuse, Late",
                 ),
                 of("actor/desk.main", "Refuse", "refused: d"),
             ]
@@ -145,7 +162,8 @@ mod tests {
             listed,
             Taken {
                 labels: vec!["a".into(), "c".into()],
-                parts: 2
+                parts: 2,
+                stored: vec!["a".into(), "c".into()],
             }
         );
     }
@@ -172,6 +190,51 @@ mod tests {
                 of("actor/desk.closed", "Take", ended),
                 of("actor/desk.closed", "Refuse", ended),
             ]
+        );
+    }
+
+    /// A message refused after it was accepted crashes the quantum that handled it, which loses
+    /// the whole quantum, the messages handled before it in the batch among them; the runtime
+    /// then hands them over again one at a time, and the one that crashes alone is dropped. So the sender hears
+    /// it failed, never refused, and the desk keeps the two it took and nothing of the one it
+    /// refused late.
+    #[test]
+    fn a_message_refused_after_it_was_accepted_crashes_and_the_rest_are_taken() {
+        let world = World::new();
+        let alice = world.actor("desk", "main").connect("alice");
+        let bob = world.actor("sender", "main").connect("bob");
+        bob.send(&SenderCommand::Late {
+            desk: "main".into(),
+        })
+        .expect("the sender ran the command");
+
+        let ((), crashes) = allow_crashes(|| jamfox::test::advance(Duration::from_millis(10)));
+        alice
+            .send(&DeskCommand::List)
+            .expect("the desk ran the command");
+
+        // The batch the burst arrived in crashed, and then `Late` crashed alone.
+        assert_eq!(crashes.len(), 2, "{crashes:?}");
+        assert!(
+            crashes.iter().all(|c| c.actor.ends_with("desk.main")),
+            "{crashes:?}"
+        );
+        assert_eq!(
+            heard(&bob),
+            [of(
+                "actor/desk.main",
+                "Late",
+                "the receiver crashed on it, or could not start"
+            )]
+        );
+        let listed: Taken = alice.received()[0].read();
+        assert_eq!(
+            listed,
+            Taken {
+                labels: vec!["a".into(), "c".into()],
+                parts: 0,
+                stored: vec!["a".into(), "c".into()],
+            }
         );
     }
 }

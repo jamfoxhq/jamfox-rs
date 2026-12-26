@@ -84,6 +84,8 @@ fn on_message(state: Pending<'_, Self>, from: Stub, message: <Self::Type as Acto
 A message reaches the receiver's `on_message`, decoded as its type's `Message`. It is taken as a
 command is: read-only until `state.accept()`, or refused with `Err(state.refuse(reason))`, which the
 sender hears of in its `on_unhandled`, with the reason ([Commands and refusals](/commands/#pending)).
+After `accept()` it cannot refuse: an `Err` then crashes, and the sender hears `Unhandled::Failed`
+([Commands and refusals: Refusing after accepting](/commands/#refusing-after-accepting)).
 A message whose kind names no variant, or whose payload does not decode, never reaches
 `on_message`: it does not run, and its sender hears `Unhandled::NotRun` with the SDK's sentence
 saying why, which begins `the game could not read this message: `, and the rest of the receiver's

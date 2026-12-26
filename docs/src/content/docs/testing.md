@@ -450,7 +450,7 @@ impl Actor for Count {
     fn on_command(state: Pending<'_, Self>, _: PlayerId, command: Command) -> Result<(), Refusal> {
         match command {
             Command::Increment { by } => {
-                let state = state.check(within("Increment.by", by, 1..=10))?;
+                state.check(within("Increment.by", by, 1..=10))?;
                 let (count, ctx) = state.accept();
                 count.value += by;
                 ctx.send_all(Value { value: count.value }).expect("a number is never too big");

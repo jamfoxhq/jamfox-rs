@@ -75,15 +75,21 @@ cannot run just now, so this command did not run`.
 
 - `state.accept()` takes the command and gives `(&mut Self, &mut Ctx)` to change.
 - `state.refuse(reason)` refuses it, and gives the `Refusal` to return as `Err`.
-- `state.check(result)` gives the `Pending` back for an `Ok(())`, and refuses with the reason for an
-  `Err`, for `?`.
+- `state.check(result)` hands back an `Ok`'s value, and refuses with an `Err`'s reason, for `?`:
+  `state.check(within(..))?` for a check that returns nothing, and
+  `let at = state.check(state.stone_of(..))?` for a lookup that returns what it found.
 - Before either, `state.field` reads the state, and `state.ctx()` reads the clock, the players, the
   timers and the store.
 
-Each of `accept`, `refuse` and `check` consumes the `Pending`, so a handler either refuses or
-accepts, and the compiler rejects anything that changes the state before `accept()` or refuses
-after it. A refused command has changed nothing. Returning `Ok(())` without accepting also changes
+`refuse` and `check` borrow the `Pending`, and `accept` consumes it, so the compiler stops a change
+to the state before `accept()` and a call to `refuse` or `check` after it, and the SDK crashes a
+handler that returns `Err` after it ([Refusing after accepting](#refusing-after-accepting)). A
+refused command has changed nothing. Returning `Ok(())` without accepting also changes
 nothing, and tells nobody.
+
+Since `refuse` borrows, a lookup that finds nothing can refuse in place, with
+`.ok_or_else(|| state.refuse(..))?`, as
+[Reading the state before accepting](#reading-the-state-before-accepting) shows.
 
 ```rust no_run
 use jamfox::{Actor, Error, Main, Pending, PlayerId, Refusal, Setup, Snapshot, within};
@@ -94,6 +100,7 @@ jamfox::actor_types! { Board = "board": jamfox::Nothing, key Main; }
 #[derive(Serialize, Deserialize)]
 enum Command {
     Place { x: u32, y: u32 },
+    Take { x: u32, y: u32 },
     Clear,
 }
 
@@ -118,6 +125,16 @@ struct Grid {
     stones: Vec<(u32, u32, PlayerId)>,
 }
 
+impl Grid {
+    /// Where `player`'s stone at (x, y) is in the list, or why there is none.
+    fn stone_of(&self, x: u32, y: u32, player: &PlayerId) -> Result<usize, &'static str> {
+        self.stones
+            .iter()
+            .position(|s| (s.0, s.1, &s.2) == (x, y, player))
+            .ok_or("you have no stone there")
+    }
+}
+
 impl Actor for Grid {
     type Command = Command;
     type Type = Board;
@@ -135,11 +152,10 @@ impl Actor for Grid {
         match command {
             Command::Place { x, y } => {
                 // Refused here, nothing has changed.
-                let state = state.check(within("Place.x", x, 0..8))?;
-                let state = state.check(within("Place.y", y, 0..8))?;
+                state.check(within("Place.x", x, 0..8))?;
+                state.check(within("Place.y", y, 0..8))?;
                 if let Some((_, _, by)) = state.stones.iter().find(|s| (s.0, s.1) == (x, y)) {
-                    let by = by.clone();
-                    return Err(state.refuse(Taken { x, y, by }));
+                    return Err(state.refuse(Taken { x, y, by: by.clone() }));
                 }
                 let (grid, ctx) = state.accept();
                 // The first to place a stone owns the board.
@@ -147,6 +163,12 @@ impl Actor for Grid {
                 grid.stones.push((x, y, player.clone()));
                 ctx.send_all(Placed { x, y, by: player })
                     .expect("two numbers and an id are never too big");
+            }
+            Command::Take { x, y } => {
+                // check hands back where the stone is, a number, which borrows nothing.
+                let at = state.check(state.stone_of(x, y, &player))?;
+                let (grid, _ctx) = state.accept();
+                grid.stones.remove(at);
             }
             Command::Clear => {
                 if state.owner.as_ref() != Some(&player) {
@@ -168,6 +190,94 @@ fn main() {
 `player` is who sent the command, as the connection says. A `PlayerId` inside a command names
 someone else and proves nothing about who sent it, and one longer than an id can be, 64 bytes, is
 a command that does not decode, which does not run ([Players and views](/players/#playerid)).
+
+### Reading the state before accepting
+
+What a handler reads of `state` borrows the `Pending`, and `accept()` moves it, so a reference into
+the state cannot be held across `accept()`. Copy out what you need before `accept`, or look it up
+again after. This does not compile, because `seat` still borrows `state` when `accept()` moves it:
+
+```rust ignore
+let seat = state.seats.get(&player).ok_or_else(|| state.refuse("you have no seat"))?;
+let (table, _ctx) = state.accept(); // error[E0505]: cannot move out of `state` because it is borrowed
+table.moves.push(seat.n);
+```
+
+Copying the seat's number out first does:
+
+```rust no_run
+use std::collections::BTreeMap;
+
+use jamfox::{Actor, Error, Main, Pending, PlayerId, Refusal, Setup, Snapshot};
+use serde::{Deserialize, Serialize};
+
+jamfox::actor_types! { TableType = "table": jamfox::Nothing, key Main; }
+
+#[derive(Serialize, Deserialize)]
+enum Command {
+    Move,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Seat {
+    n: u32,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Table {
+    seats: BTreeMap<PlayerId, Seat>,
+    moves: Vec<u32>,
+}
+
+impl Actor for Table {
+    type Command = Command;
+    type Type = TableType;
+    type Persistence = Snapshot;
+
+    fn start(_: &mut Setup, _: Main) -> Result<Self, Error> {
+        Ok(Table::default())
+    }
+
+    fn on_command(
+        state: Pending<'_, Self>,
+        player: PlayerId,
+        command: Command,
+    ) -> Result<(), Refusal> {
+        match command {
+            Command::Move => {
+                let n = state
+                    .seats
+                    .get(&player)
+                    .ok_or_else(|| state.refuse("you have no seat"))?
+                    .n;
+                let (table, _ctx) = state.accept();
+                table.moves.push(n);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn main() {
+    jamfox::run::<Table>()
+}
+```
+
+A value too big to copy is looked up again on the state `accept()` gives, where it can be changed
+too.
+
+### Refusing after accepting
+
+Once `accept()` has taken the command, the handler returns `Ok(())`. The compiler stops a call to
+`refuse` or `check` after `accept()` on the same `Pending`, but not a `Refusal` made before
+`accept()` and returned after it. So the SDK checks at run time: a handler that returns `Err` after
+`accept()` crashes the quantum, saying so on stderr
+([Errors: Crashes the SDK causes](/errors/#crashes-the-sdk-causes)). That holds even when the
+handler changed nothing after accepting, since the rule depends only on what was called. A crash
+keeps nothing the quantum did
+([State: What a crash loses](https://docs.jamfox.com/concepts/state/#what-a-crash-loses)), so a
+refused command still has changed nothing, and the page's `send` fails as for any command the game
+crashed on, never with a reason.
 
 ## within
 
@@ -223,8 +333,8 @@ A refusal and a command that did not run need a `jamfox` command that takes them
 older one the actor crashes at the first, saying `the runtime running this actor is older than its
 SDK` and to update the `jamfox` command; that first one was taken as handled.
 
-A `Refusal` belongs to the command that made it. Only `Pending::refuse` and `Pending::check` make
-one.
+Only `Pending::refuse` and `Pending::check` make a `Refusal`, and one returned after `accept()`
+crashes ([Refusing after accepting](#refusing-after-accepting)).
 
 ## The encoding
 

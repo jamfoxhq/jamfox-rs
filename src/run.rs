@@ -9,8 +9,8 @@ use crate::frame::{
 };
 use crate::persistence::Keep;
 use crate::{
-    Actor, ActorType, Ctx, Decline, Pending, PlayerId, Reason, Setup, Stub, Timer, Unhandled,
-    command, profiles,
+    Actor, ActorType, Ctx, Decline, Pending, PlayerId, Reason, Refusal, Setup, Stub, Timer,
+    Unhandled, command, profiles,
 };
 
 /// Runs `A` for as long as the instance lives. `main` calls it and does nothing else.
@@ -210,7 +210,7 @@ fn from_player<A: Actor>(state: &mut A, ctx: &mut Ctx, id: &str, message: &Messa
     match command::decode::<A::Command>(&message.kind, &message.payload) {
         Ok(command) => {
             if let Err(refusal) = A::on_command(Pending::new(state, ctx), player, command) {
-                ctx.refuse(&refusal.reason);
+                answer_refusal(ctx, &refusal, "command");
             }
         }
         // Not the game's refusal: its code never saw the command.
@@ -231,7 +231,7 @@ fn from_actor<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
     match command::decode::<MessageOf<A>>(&message.kind, &message.payload) {
         Ok(decoded) => {
             if let Err(refusal) = A::on_message(Pending::new(state, ctx), from, decoded) {
-                ctx.refuse(&refusal.reason);
+                answer_refusal(ctx, &refusal, "message");
             }
         }
         Err(why) => ctx.fail(&format!(
@@ -239,6 +239,20 @@ fn from_actor<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
             why.replace("command", "message")
         )),
     }
+}
+
+/// Refuses the `what`, `"command"` or `"message"`, that its handler, `on_<what>`, returned
+/// `refusal` for; or crashes the quantum when the handler had accepted it, so that a refused
+/// command still has changed nothing ([`Pending`]).
+fn answer_refusal(ctx: &mut Ctx, refusal: &Refusal, what: &str) {
+    if ctx.accepted() {
+        panic!(
+            "jamfox: on_{what} returned Err after accept() had taken the {what}, which can no \
+             longer be refused, so the quantum crashes and keeps nothing it did; refuse before \
+             accept(), and return Ok(()) after it"
+        );
+    }
+    ctx.refuse(&refusal.reason);
 }
 
 /// A message from `jamfox/actor`, which replies to nothing this build sends it: a runtime that
@@ -403,7 +417,7 @@ mod tests {
     use super::*;
     use crate::encoding;
     use crate::frame::{Address, Out, Payload, answer, time};
-    use crate::{Error, Manual, Next, Profile, ProfileError, Refusal};
+    use crate::{Error, Manual, Next, Profile, ProfileError};
 
     /// An actor type that writes down every handler call.
     #[derive(Default)]
@@ -415,6 +429,7 @@ mod tests {
     enum Command {
         Say { text: String },
         Refuse { why: String },
+        Late,
         Arm { name: String },
         Quiet,
         End,
@@ -430,6 +445,7 @@ mod tests {
     enum Note {
         Seat { n: u32 },
         Turn,
+        Late,
     }
 
     crate::actor_types! { Logged = "log": Note, key String; }
@@ -456,6 +472,12 @@ mod tests {
             match note {
                 Note::Seat { n } => state.accept().0.seen.push(format!("{from} seated {n}")),
                 Note::Turn => return Err(state.refuse("not now")),
+                // A refusal made before accepting, returned after it.
+                Note::Late => {
+                    let refusal = state.refuse("too late");
+                    let _ = state.accept();
+                    return Err(refusal);
+                }
             }
             Ok(())
         }
@@ -478,6 +500,12 @@ mod tests {
                     ctx.send(&player, Said { text }).unwrap();
                 }
                 Command::Refuse { why } => return Err(state.refuse(why)),
+                // A refusal made before accepting, returned after it.
+                Command::Late => {
+                    let refusal = state.refuse("too late");
+                    let _ = state.accept();
+                    return Err(refusal);
+                }
                 Command::Arm { name } => state.accept().1.set_timer(&name, time(9)),
                 Command::Quiet => {}
                 Command::End => state.accept().1.end(),
@@ -660,7 +688,7 @@ mod tests {
             failed(
                 2,
                 "the game could not read this message: no handler for message Fly; this game \
-                 takes Seat, Turn",
+                 takes Seat, Turn, Late",
             ),
         ];
         assert_eq!(written, answers.concat());
@@ -722,7 +750,7 @@ mod tests {
             failed(
                 0,
                 "the game could not read this message: no handler for message Refused; this game \
-                 takes Seat, Turn",
+                 takes Seat, Turn, Late",
             )
         );
     }
@@ -746,7 +774,7 @@ mod tests {
             failed(
                 5,
                 "the game could not read this command: no handler for command Fly; this game \
-                 takes Say, Refuse, Arm, Quiet, End",
+                 takes Say, Refuse, Late, Arm, Quiet, End",
             ),
             refused(6, "six"),
         ];
@@ -940,6 +968,47 @@ mod tests {
         assert_eq!(written, refused(0, "no"));
     }
 
+    /// Each command begins unaccepted, so one refused after another was accepted, in the same
+    /// batch, is refused as any other.
+    #[test]
+    fn a_refusal_after_an_earlier_commands_accept_is_a_refusal() {
+        let (seen, written) = handle(vec![
+            command("bob", "Say", r#"{"text":"hi"}"#),
+            command("bob", "Refuse", r#"{"why":"no"}"#),
+        ]);
+        assert_eq!(seen, ["bob said hi"]);
+        let said = to("bob", "Said", b"", &mp(r#"{"text":"hi"}"#));
+        assert_eq!(written, [said, refused(1, "no")].concat());
+    }
+
+    /// A handler that returns `Err` after accepting crashes the quantum, even having changed
+    /// nothing, since an accepted command can no longer be refused.
+    #[test]
+    #[should_panic(
+        expected = "jamfox: on_command returned Err after accept() had taken the command, which can \
+                    no longer be refused, so the quantum crashes and keeps nothing it did; refuse before \
+                    accept(), and return Ok(()) after it"
+    )]
+    fn a_command_refused_after_it_was_accepted_crashes() {
+        handle(vec![command("bob", "Late", "")]);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "jamfox: on_message returned Err after accept() had taken the message, which can \
+                    no longer be refused, so the quantum crashes and keeps nothing it did; refuse before \
+                    accept(), and return Ok(()) after it"
+    )]
+    fn a_message_refused_after_it_was_accepted_crashes() {
+        handle(vec![Ok(message(
+            "actor/lobby.main",
+            "Late",
+            1,
+            b"",
+            Payload::default(),
+        ))]);
+    }
+
     /// A command the build cannot read was never the game's to refuse: it is answered as one that
     /// did not run, saying why, and the batch goes on.
     #[test]
@@ -953,7 +1022,7 @@ mod tests {
         let unknown = failed(
             0,
             "the game could not read this command: no handler for command Bogus; this game takes \
-             Say, Refuse, Arm, Quiet, End",
+             Say, Refuse, Late, Arm, Quiet, End",
         );
         let undecodable = failed(
             1,
