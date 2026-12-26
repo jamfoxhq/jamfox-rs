@@ -20,7 +20,8 @@ use crate::sys::{self, Refused};
 /// reads with `#[serde(default)]`, and a field removed since is ignored. NaN and the
 /// infinities read back as themselves, and a map's keys need not be strings. It is the encoding
 /// the SDK sends messages in, so a type that writes itself one way for people and another for
-/// machines, such as a uuid or a date, is stored as its text, as a page is sent it.
+/// machines, such as a uuid or a date, is stored as its text, as a page is sent it. Binary data is
+/// smaller in a field marked [`jamfox::bytes`](crate::bytes).
 ///
 /// A handler reaches it through [`Ctx::store`](crate::Ctx::store) to read and
 /// [`Ctx::store_mut`](crate::Ctx::store_mut) to write, and `start` and `resume` through

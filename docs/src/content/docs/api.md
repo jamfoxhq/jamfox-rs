@@ -1,6 +1,6 @@
 ---
 title: API index
-description: Every public item of the jamfox crate, jamfox::key and jamfox::test, with a line each and a link to the page that explains it, to look up a name.
+description: Every public item of the jamfox crate, jamfox::bytes, jamfox::key and jamfox::test, with a line each and a link to the page that explains it, to look up a name.
 ---
 
 Every public item of the crate, by name. Methods are listed under their type. `cargo doc --open`,
@@ -85,6 +85,12 @@ run in a game's workspace, documents every item too, from the crate's own doc co
 | `KIND_LIMIT`                 | 256: the longest kind of a message, in bytes                               | [Players](/players/#sending-to-players) |
 | `PAYLOAD_LIMIT`              | 65,536: the largest payload of a message, in bytes                         | [Players](/players/#sending-to-players) |
 | `META_LIMIT`                 | 256: the longest meta of a message to an actor, in bytes                   | [Messages](/messages/#sending) |
+
+## jamfox::bytes
+
+| Item          | What it is                                                         | Explained in |
+| ------------- | ------------------------------------------------------------------ | ------------ |
+| `serialize`, `deserialize` | a field written as bytes: `#[serde(with = "jamfox::bytes")]` | [Commands](/commands/#bytes) |
 
 ## jamfox::key
 

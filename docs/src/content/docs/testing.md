@@ -156,7 +156,10 @@ impl Replies {
 
 `kind()` is the message's kind, the name of the struct or variant the actor sent. `read::<T>()`
 reads the payload as a `T`, the game's own type or a `serde_json::Value` to look at it as a page
-would, and panics if it is no `T`. `payload()` is the raw MessagePack.
+would, and panics if it is no `T`. `payload()` is the raw MessagePack. Bytes, a field marked
+`jamfox::bytes`, have no JSON form, so a message holding them does not read as a
+`serde_json::Value`: read it as the game's type, or as a type of the test's own whose field is
+marked too ([Bytes](/commands/#bytes)).
 
 `refusal::<T>()` is the reason the game refused the command, read as a `T`: a `String` for a
 sentence, the SDK's own sentence for a reason past 4 KiB among them, or the type the game refused

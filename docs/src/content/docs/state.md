@@ -31,7 +31,8 @@ The state is one row, and a row's value is at most 4 KiB
 ([Limits: Store and state](https://docs.jamfox.com/concepts/limits/#store-and-state)). A save past
 it panics with advice, which crashes the quantum, and the state stays what it last was. A state
 over the limit straight out of `start` fails every start. Test the largest state your game allows
-with [`encoded_size`](/testing/#store-assets-and-encoded_size). State that grows, such as players, moves or a map,
+with [`encoded_size`](/testing/#store-assets-and-encoded_size); binary data is smaller marked
+`jamfox::bytes` ([Bytes](/commands/#bytes)). State that grows, such as players, moves or a map,
 goes in rows of its own.
 
 A saved state must read back as the same value:

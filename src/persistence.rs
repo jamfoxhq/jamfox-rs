@@ -316,4 +316,50 @@ mod tests {
             .count();
         assert_eq!(moved, 0, "{moved} of the path's floats came back as others");
     }
+
+    /// Tests of the row a Snapshot keeps, which only `jamfox exec` can give a test.
+    #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
+    mod stored {
+        use super::*;
+
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        #[serde(tag = "phase")]
+        enum Board {
+            Playing {
+                #[serde(with = "crate::bytes")]
+                cells: Vec<u8>,
+            },
+        }
+
+        #[derive(Serialize)]
+        #[serde(tag = "phase")]
+        enum Unmarked {
+            Playing { cells: Vec<u8> },
+        }
+
+        /// A state with a field marked `jamfox::bytes`, even in a tagged enum, reads back as
+        /// itself, so the save's check passes and the row is bin. A row saved before the field
+        /// was marked restores, and the first save after rewrites it as bin, once.
+        #[test]
+        fn a_state_with_marked_bytes_saves_and_an_unmarked_row_restores() {
+            crate::test::store();
+            let cells: Vec<u8> = (0..=255).collect();
+            let old = to_bytes(&Unmarked::Playing {
+                cells: cells.clone(),
+            })
+            .unwrap();
+            sys::set(STATE, STATE_KEY, &old).unwrap();
+
+            let (mut row, state) = <Snapshot as Keep<Board>>::restore();
+            let state = state.expect("the unmarked row restores");
+            assert_eq!(state, Board::Playing { cells });
+            assert_eq!(row.as_deref(), Some(&old[..]));
+
+            <Snapshot as Keep<Board>>::keep(&mut row, &state);
+            let saved = sys::get(STATE, STATE_KEY).unwrap();
+            assert_eq!(saved, save(&state));
+            assert!(saved.len() < old.len(), "{} < {}", saved.len(), old.len());
+            assert_eq!(from_bytes::<Board>(&saved).unwrap(), state);
+        }
+    }
 }

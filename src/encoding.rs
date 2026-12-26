@@ -381,8 +381,9 @@ mod tests {
 
     use super::*;
 
-    /// Bytes a game marks as bytes, with serde_bytes, are written as MessagePack bin, which a page
-    /// reads as a Uint8Array, rather than as an array of numbers; nested in a struct as well.
+    /// Bytes a game marks as bytes with the serde_bytes crate itself, rather than with
+    /// `jamfox::bytes`, are written as MessagePack bin, which a page reads as a Uint8Array, rather
+    /// than as an array of numbers; nested in a struct as well.
     #[test]
     fn bytes_marked_as_bytes_are_bin_and_read_back() {
         #[derive(Serialize, Deserialize, PartialEq, Debug)]
