@@ -61,6 +61,9 @@ pub struct Ctx<P = Handling> {
     repeating: Option<BTreeMap<String, u64>>,
     /// Whether the actor has ended itself in this batch.
     ended: bool,
+    /// Whether [`Pending::accept`] has taken the command or message being handled: cleared as each
+    /// [`Pending`] is made and set by its `accept`, for the SDK to check a handler's `Err` against.
+    accepted: bool,
     /// Whose `Ctx` this is, which is in the type alone.
     kind: PhantomData<P>,
 }
@@ -79,6 +82,7 @@ impl<P> Ctx<P> {
             held_unread: true,
             repeating: None,
             ended: false,
+            accepted: false,
             kind: PhantomData,
         }
     }
@@ -96,6 +100,7 @@ impl<P> Ctx<P> {
             held_unread,
             repeating,
             ended,
+            accepted,
             kind: _,
         } = self;
         Ctx {
@@ -109,6 +114,7 @@ impl<P> Ctx<P> {
             held_unread,
             repeating,
             ended,
+            accepted,
             kind: PhantomData,
         }
     }
@@ -324,6 +330,11 @@ impl<P> Ctx<P> {
     /// The event about to be handled was stamped `at`.
     pub(crate) fn handling(&mut self, at: SystemTime) {
         self.event_time = at;
+    }
+
+    /// Whether [`Pending::accept`] has taken the command or message the last [`Pending`] held.
+    pub(crate) fn accepted(&self) -> bool {
+        self.accepted
     }
 
     /// The message at `index` of the batch, from 0, is about to be handled: every one before it
@@ -835,10 +846,11 @@ pub enum Handling {}
 /// A command not yet accepted: the state and its [`Ctx`], both read-only until
 /// [`accept`](Pending::accept).
 ///
-/// Only the SDK makes one, and [`refuse`](Pending::refuse), [`check`](Pending::check) and
-/// [`accept`](Pending::accept) each consume it. So a handler either refuses the command or accepts
-/// it, and a refused command has changed nothing, because nothing could change before it was
-/// accepted:
+/// Only the SDK makes one. [`refuse`](Pending::refuse) and [`check`](Pending::check) borrow it,
+/// and [`accept`](Pending::accept) consumes it, so the compiler stops a change to the state before
+/// `accept` and a call to `refuse` or `check` after it, and the SDK crashes a handler that returns
+/// `Err` after it (below). A refused command has changed nothing, because nothing could change
+/// before it was accepted:
 ///
 /// ```compile_fail,E0594
 /// # use jamfox::{Actor, Error, Manual, Pending, PlayerId, Refusal, Setup};
@@ -864,6 +876,70 @@ pub enum Handling {}
 /// That holds by type, except through interior mutability (`Cell`, `RefCell`, `Mutex`, atomics),
 /// which an actor's state should not hold: a [`Snapshot`](crate::Snapshot) actor's state would be
 /// saved with a change made that way although the command was then refused.
+///
+/// What the handler reads of the state before accepting it borrows the `Pending`, which `accept`
+/// then moves, so a reference into the state cannot be held across `accept`:
+///
+/// ```compile_fail,E0505
+/// # use jamfox::{Actor, Error, Manual, Pending, PlayerId, Refusal, Setup};
+/// # use std::collections::BTreeMap;
+/// # #[derive(serde::Deserialize)] enum Command {}
+/// struct Seat { n: u32 }
+/// struct Table { seats: BTreeMap<PlayerId, Seat>, moves: Vec<u32> }
+/// # jamfox::actor_types! { TableType = "demo": jamfox::Nothing, key String; }
+/// # impl Actor for Table {
+/// #     type Command = Command;
+/// #     type Type = TableType;
+/// #     type Persistence = Manual;
+/// #     fn start(_: &mut Setup, _: String) -> Result<Self, Error> {
+/// #         Ok(Table { seats: BTreeMap::new(), moves: Vec::new() })
+/// #     }
+/// #     fn on_command(_: Pending<'_, Self>, _: PlayerId, c: Command) -> Result<(), Refusal> {
+/// #         match c {}
+/// #     }
+/// # }
+///
+/// fn on_command(state: Pending<'_, Table>, player: PlayerId, _: ()) -> Result<(), Refusal> {
+///     let seat = state.seats.get(&player).ok_or_else(|| state.refuse("you have no seat"))?;
+///     let (table, _ctx) = state.accept(); // seat still borrows state
+///     table.moves.push(seat.n);
+///     Ok(())
+/// }
+/// ```
+///
+/// Copy out what is needed before `accept`, or look it up again after:
+///
+/// ```no_run
+/// # use jamfox::{Actor, Error, Manual, Pending, PlayerId, Refusal, Setup};
+/// # use std::collections::BTreeMap;
+/// # #[derive(serde::Deserialize)] enum Command {}
+/// # struct Seat { n: u32 }
+/// # struct Table { seats: BTreeMap<PlayerId, Seat>, moves: Vec<u32> }
+/// # jamfox::actor_types! { TableType = "demo": jamfox::Nothing, key String; }
+/// # impl Actor for Table {
+/// #     type Command = Command;
+/// #     type Type = TableType;
+/// #     type Persistence = Manual;
+/// #     fn start(_: &mut Setup, _: String) -> Result<Self, Error> {
+/// #         Ok(Table { seats: BTreeMap::new(), moves: Vec::new() })
+/// #     }
+/// #     fn on_command(_: Pending<'_, Self>, _: PlayerId, c: Command) -> Result<(), Refusal> {
+/// #         match c {}
+/// #     }
+/// # }
+/// fn on_command(state: Pending<'_, Table>, player: PlayerId, _: ()) -> Result<(), Refusal> {
+///     let n = state.seats.get(&player).ok_or_else(|| state.refuse("you have no seat"))?.n;
+///     let (table, _ctx) = state.accept();
+///     table.moves.push(n);
+///     Ok(())
+/// }
+/// ```
+///
+/// Once `accept` has taken the command, the handler returns `Ok(())`. A [`Refusal`] made before
+/// `accept` and returned after it compiles, so the SDK checks at run time: a handler that returns
+/// `Err` after `accept` crashes the quantum, which keeps nothing the command did. That holds even
+/// when the handler changed nothing after accepting, since the rule depends only on what was
+/// called.
 #[must_use = "this is the command, still waiting: bind it and accept() it to change the state"]
 pub struct Pending<'a, A: Actor> {
     state: &'a mut A,
@@ -872,6 +948,7 @@ pub struct Pending<'a, A: Actor> {
 
 impl<'a, A: Actor> Pending<'a, A> {
     pub(crate) fn new(state: &'a mut A, ctx: &'a mut Ctx) -> Self {
+        ctx.accepted = false;
         Pending { state, ctx }
     }
 
@@ -929,6 +1006,36 @@ impl<'a, A: Actor> Pending<'a, A> {
     /// message, the sender hears it in [`on_unhandled`](Actor::on_unhandled) as
     /// [`Unhandled::Refused`](crate::Unhandled::Refused).
     ///
+    /// It borrows the `Pending`, so it can be called while the state is being read, as when a
+    /// lookup that finds nothing refuses:
+    ///
+    /// ```no_run
+    /// # use jamfox::{Actor, Error, Manual, Pending, PlayerId, Refusal, Setup};
+    /// # use std::collections::BTreeMap;
+    /// # #[derive(serde::Deserialize)] enum Command {}
+    /// struct Seat { n: u32 }
+    /// struct Table { seats: BTreeMap<PlayerId, Seat>, moves: Vec<u32> }
+    /// # jamfox::actor_types! { TableType = "demo": jamfox::Nothing, key String; }
+    /// # impl Actor for Table {
+    /// #     type Command = Command;
+    /// #     type Type = TableType;
+    /// #     type Persistence = Manual;
+    /// #     fn start(_: &mut Setup, _: String) -> Result<Self, Error> {
+    /// #         Ok(Table { seats: BTreeMap::new(), moves: Vec::new() })
+    /// #     }
+    /// #     fn on_command(_: Pending<'_, Self>, _: PlayerId, c: Command) -> Result<(), Refusal> {
+    /// #         match c {}
+    /// #     }
+    /// # }
+    ///
+    /// fn on_command(state: Pending<'_, Table>, player: PlayerId, _: ()) -> Result<(), Refusal> {
+    ///     let n = state.seats.get(&player).ok_or_else(|| state.refuse("you have no seat"))?.n;
+    ///     let (table, _ctx) = state.accept();
+    ///     table.moves.push(n);
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
     /// Once [`accept`](Pending::accept) has taken the command, it can no longer be refused:
     ///
     /// ```compile_fail,E0382
@@ -956,11 +1063,13 @@ impl<'a, A: Actor> Pending<'a, A> {
     /// }
     /// ```
     ///
+    /// Returned after `accept`, a refusal crashes the quantum instead ([`Pending`]).
+    ///
     /// A reason is at most 4 KiB, as the runtime keeps it with the command: once the handler
     /// returns, one larger is sent as a sentence of the SDK's saying so, and so is one that cannot
     /// be written; a line on stderr says what went wrong. The command is refused either way, and a
     /// refusal, which is the handler's answer, has no caller to hand an error to.
-    pub fn refuse(self, reason: impl Serialize) -> Refusal {
+    pub fn refuse(&self, reason: impl Serialize) -> Refusal {
         match encoding::to_bytes(&reason) {
             Ok(reason) => Refusal { reason },
             Err(e) => {
@@ -978,27 +1087,44 @@ impl<'a, A: Actor> Pending<'a, A> {
         }
     }
 
-    /// Gives the `Pending` back when `result` is `Ok`, and refuses with its reason, as
-    /// [`refuse`](Pending::refuse), when it is `Err`. Made for `?`:
+    /// Hands back `result`'s value when it is `Ok`, and refuses with its reason, as
+    /// [`refuse`](Pending::refuse), when it is `Err`. Made for `?`, on a check that returns
+    /// nothing or on a lookup that returns what it found:
     ///
     /// ```no_run
     /// # use jamfox::{within, Actor, Error, Manual, Pending, PlayerId, Refusal, Setup};
+    /// # use std::collections::BTreeMap;
     /// # #[derive(serde::Deserialize)] enum Command {}
-    /// # struct Counter { value: i64 }
-    /// # jamfox::actor_types! { CounterType = "demo": jamfox::Nothing, key String; }
-    /// # impl Actor for Counter {
+    /// struct Board { seats: BTreeMap<PlayerId, u8>, cells: [u8; 9] }
+    ///
+    /// impl Board {
+    ///     /// The player's mark, or why they have none.
+    ///     fn mark_of(&self, player: &PlayerId) -> Result<u8, &'static str> {
+    ///         self.seats.get(player).copied().ok_or("you are not playing")
+    ///     }
+    /// }
+    /// # jamfox::actor_types! { BoardType = "demo": jamfox::Nothing, key String; }
+    /// # impl Actor for Board {
     /// #     type Command = Command;
-    /// #     type Type = CounterType;
+    /// #     type Type = BoardType;
     /// #     type Persistence = Manual;
-    /// #     fn start(_: &mut Setup, _: String) -> Result<Self, Error> { Ok(Counter { value: 0 }) }
+    /// #     fn start(_: &mut Setup, _: String) -> Result<Self, Error> {
+    /// #         Ok(Board { seats: BTreeMap::new(), cells: [0; 9] })
+    /// #     }
     /// #     fn on_command(_: Pending<'_, Self>, _: PlayerId, c: Command) -> Result<(), Refusal> {
     /// #         match c {}
     /// #     }
     /// # }
-    /// fn on_command(state: Pending<'_, Counter>, _: PlayerId, by: i64) -> Result<(), Refusal> {
-    ///     let state = state.check(within("Increment.by", by, 1..=10))?;
-    ///     let (counter, _ctx) = state.accept();
-    ///     counter.value += by;
+    ///
+    /// fn on_command(
+    ///     state: Pending<'_, Board>,
+    ///     player: PlayerId,
+    ///     cell: usize,
+    /// ) -> Result<(), Refusal> {
+    ///     state.check(within("Mark.cell", cell, ..9))?;
+    ///     let mark = state.check(state.mark_of(&player))?;
+    ///     let (board, _ctx) = state.accept();
+    ///     board.cells[cell] = mark;
     ///     Ok(())
     /// }
     /// ```
@@ -1027,16 +1153,14 @@ impl<'a, A: Actor> Pending<'a, A> {
     ///     Ok(())
     /// }
     /// ```
-    pub fn check(self, result: Result<(), impl Serialize>) -> Result<Self, Refusal> {
-        match result {
-            Ok(()) => Ok(self),
-            Err(reason) => Err(self.refuse(reason)),
-        }
+    pub fn check<T>(&self, result: Result<T, impl Serialize>) -> Result<T, Refusal> {
+        result.map_err(|reason| self.refuse(reason))
     }
 
     /// Accepts the command: the state and its [`Ctx`], to change. The command can no longer be
-    /// refused.
+    /// refused, and the handler returns `Ok(())` ([`Pending`]).
     pub fn accept(self) -> (&'a mut A, &'a mut Ctx) {
+        self.ctx.accepted = true;
         (self.state, self.ctx)
     }
 }
@@ -1076,8 +1200,7 @@ impl<A: Actor> Deref for Pending<'_, A> {
 /// }
 /// ```
 ///
-/// A refusal belongs to the command that made it. One kept from an earlier command and returned
-/// after a later command's `accept()` would refuse a command that has changed the state.
+/// One returned after [`accept`](Pending::accept) crashes the quantum instead ([`Pending`]).
 #[must_use = "return it as Err(..) from on_command to refuse the command"]
 pub struct Refusal {
     pub(crate) reason: Vec<u8>,
@@ -1134,7 +1257,7 @@ mod tests {
         }
     }
 
-    fn refused(refusal: Result<Pending<'_, Counter>, Refusal>) -> String {
+    fn refused<T>(refusal: Result<T, Refusal>) -> String {
         match refusal {
             Ok(_) => panic!("expected a refusal"),
             // As JSON writes it, which is how a reason is said on stderr.
@@ -1317,22 +1440,38 @@ mod tests {
     }
 
     #[test]
-    fn check_gives_the_command_back_when_ok_and_refuses_with_the_reason_otherwise() {
+    fn check_hands_back_the_value_when_ok_and_refuses_with_the_reason_otherwise() {
         let (mut state, mut ctx) = (Counter { value: 0 }, Ctx::unattached());
         let pending = Pending::new(&mut state, &mut ctx);
-        let Ok(pending) = pending.check(Ok::<(), &str>(())) else {
+        let Ok(by) = pending.check(Ok::<i64, &str>(2)) else {
             panic!("an Ok refuses nothing")
         };
+        let Ok(()) = pending.check(crate::within("Increment.by", by, 1..=10)) else {
+            panic!("2 is within 1..=10")
+        };
         let (counter, _) = pending.accept();
-        counter.value += 1;
-        assert_eq!(state.value, 1);
+        counter.value += by;
+        assert_eq!(state.value, 2);
 
         let pending = Pending::new(&mut state, &mut ctx);
         assert_eq!(
             refused(pending.check(crate::within("Increment.by", 0, 1..=10))),
             r#""Increment.by is 0, below its minimum of 1""#
         );
-        assert_eq!(state.value, 1);
+        assert_eq!(state.value, 2);
+    }
+
+    /// `accept` marks the command as accepted, for the SDK to check a handler's `Err` against, and
+    /// the next command's `Pending` begins unaccepted; a refusal marks nothing.
+    #[test]
+    fn accept_marks_the_command_until_the_next_pending_is_made() {
+        let (mut state, mut ctx) = (Counter { value: 0 }, Ctx::unattached());
+        let _refusal = Pending::new(&mut state, &mut ctx).refuse("no");
+        assert!(!ctx.accepted());
+        let _ = Pending::new(&mut state, &mut ctx).accept();
+        assert!(ctx.accepted());
+        let _next = Pending::new(&mut state, &mut ctx);
+        assert!(!ctx.accepted());
     }
 
     #[test]

@@ -315,7 +315,7 @@ impl Actor for Fields {
 
     fn on_command(state: Pending<'_, Self>, _: PlayerId, command: Command) -> Result<(), Refusal> {
         let Command::Plant { fields } = command;
-        let state = state.check(jamfox::within("Plant.fields", fields, 1..=500))?;
+        state.check(jamfox::within("Plant.fields", fields, 1..=500))?;
         let (farm, ctx) = state.accept();
         farm.to_plant.extend(0..fields);
         let now = ctx.now();

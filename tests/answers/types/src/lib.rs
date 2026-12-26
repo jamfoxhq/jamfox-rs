@@ -17,6 +17,9 @@ pub enum ToDesk {
     Take { label: String },
     /// Refused, for `why`.
     Refuse { why: String },
+    /// Accepted, then refused with a refusal made before accepting: taken as `Take` would be, when
+    /// there is a label, and then the quantum crashes, so the desk keeps nothing of it.
+    Late { label: Option<String> },
 }
 
 /// What a player tells a desk.
@@ -32,6 +35,9 @@ pub enum DeskCommand {
     Arm { after_ms: u64 },
     /// Sends the player the desk's list.
     List,
+    /// As [`ToDesk::Late`], from a player, who is also sent the desk's list when there is a label,
+    /// which the crash takes back.
+    Late { label: Option<String> },
 }
 
 /// The desk's list, in the order it took what it took.
@@ -40,6 +46,8 @@ pub struct Taken {
     pub labels: Vec<String>,
     /// How many parts of the timer's firing have run.
     pub parts: u32,
+    /// The labels the desk's store holds a row for, sorted: one is written beside each label taken.
+    pub stored: Vec<String>,
 }
 
 /// What a player tells the sender.
@@ -48,6 +56,8 @@ pub enum SenderCommand {
     /// Sends the desk of that key, in one quantum: take "a", refuse "b", a message the desk cannot
     /// read, take "c", refuse "d".
     Burst { desk: String },
+    /// Sends the desk of that key, in one quantum: take "a", a `Late` labelled "b", take "c".
+    Late { desk: String },
 }
 
 /// What the sender tells everyone when one of its messages did not run.

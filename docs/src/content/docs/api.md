@@ -48,7 +48,7 @@ run in a game's workspace, documents every item too, from the crate's own doc co
 | `Pending::ctx`               | reads the `Ctx` before accepting                                           | [Commands](/commands/#pending) |
 | `Pending::accept`            | takes the command; gives the state and `Ctx` to change                     | [Commands](/commands/#pending) |
 | `Pending::refuse`            | refuses with a reason                                                      | [Commands](/commands/#refusals) |
-| `Pending::check`             | refuses with an `Err`'s reason, for `?`                                    | [Commands](/commands/#pending) |
+| `Pending::check`             | hands back an `Ok`'s value or refuses with an `Err`'s reason, for `?`      | [Commands](/commands/#pending) |
 | `Refusal`                    | a refused command or message, returned as `Err`                            | [Errors](/errors/#refusal) |
 | `within`                     | whether a value lies in a range, as a refusal's reason                     | [Commands](/commands/#within) |
 | `PlayerId`                   | a player's id                                                              | [Players](/players/#playerid) |

@@ -81,7 +81,7 @@
 //!     ) -> Result<(), Refusal> {
 //!         let Command::Increment { by } = command;
 //!         // A refusal here leaves the state as it was.
-//!         let state = state.check(within("Increment.by", by, 1..=10))?;
+//!         state.check(within("Increment.by", by, 1..=10))?;
 //!         let (hello, ctx) = state.accept();
 //!         hello.value += by;
 //!         // A number and an id, which a message always has room for.
@@ -228,7 +228,7 @@
 //! [`Actor::on_command`] as a [`Pending`]: the state and its [`Ctx`], read-only. The handler either
 //! accepts the command, which gives it the state and the `Ctx` to change, or refuses it with a
 //! reason. Nothing before `accept()` can change the state, so a refused command has changed
-//! nothing, and nothing after it can refuse.
+//! nothing, and nothing after it can refuse ([`Pending`]).
 //!
 //! What came of a command is its answer, which the SDK tells the runtime in the commit that handled
 //! it, and the runtime keeps with the command: the page's `send` resolves when the actor took it,
@@ -500,7 +500,7 @@ impl std::error::Error for Decline {}
 /// # }
 /// fn increment(state: Pending<'_, Counter>, by: i64) -> Result<(), Refusal> {
 ///     // Refused here, nothing has changed.
-///     let state = state.check(within("Increment.by", by, 1..=10))?;
+///     state.check(within("Increment.by", by, 1..=10))?;
 ///     let (counter, _ctx) = state.accept();
 ///     counter.value += by;
 ///     Ok(())
@@ -648,7 +648,8 @@ pub trait Actor: Sized + 'static {
     /// change. `state.refuse(reason)` refuses the command instead, and the page's `send` fails with
     /// `reason`. Return `Err(state.refuse(..))` to refuse and `Ok(())` otherwise;
     /// `Ok(())` without accepting changes nothing and tells nobody. [`Pending::check`] refuses with
-    /// an `Err`'s reason, for `?`.
+    /// an `Err`'s reason, and hands back an `Ok`'s value, for `?`. Once the command is accepted the
+    /// handler returns `Ok(())`, or crashes the quantum ([`Pending`]).
     ///
     /// `player` is who sent the command, as the connection says: a [`PlayerId`] inside a command
     /// names someone else, and proves nothing about who sent it.
@@ -663,11 +664,10 @@ pub trait Actor: Sized + 'static {
     ///
     /// It is taken as a command is: `state` is read-only until `state.accept()`, and
     /// `state.refuse(reason)` refuses the message instead, which the sender hears of in its
-    /// [`on_unhandled`](Actor::on_unhandled). A message that does not decode does not run, and its
-    /// sender hears the SDK's sentence saying why, as a page does of a command. It runs once
-    /// however often the message arrives,
-    /// and messages from one actor run in the order it sent them. By default every message is
-    /// refused.
+    /// [`on_unhandled`](Actor::on_unhandled), and after `accept()` it cannot ([`Pending`]). A
+    /// message that does not decode does not run, and its sender hears the SDK's sentence saying
+    /// why, as a page does of a command. It runs once however often the message arrives, and
+    /// messages from one actor run in the order it sent them. By default every message is refused.
     fn on_message(
         state: Pending<'_, Self>,
         from: Stub,

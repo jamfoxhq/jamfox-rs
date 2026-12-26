@@ -1,10 +1,11 @@
 //! The test game's desk, `desk.<key>`: it takes or refuses what a player or the sender tells it,
-//! and a desk whose key is `closed` declines it, ending at once. It handles two events a commit, so
-//! that a burst of messages spans batches.
+//! or refuses after accepting, which crashes the quantum, and a desk whose key is `closed` declines
+//! it, ending at once. It handles two events a commit, so that a burst of messages spans batches.
 
 use std::time::Duration;
 
 use answers_types::{Desk, DeskCommand, Taken, ToDesk};
+use jamfox::Store;
 use jamfox::{
     Actor, Ctx, Decline, Error, Next, Pending, PlayerId, Refusal, Setup, Snapshot, Stub, Timer,
 };
@@ -14,6 +15,30 @@ use serde::{Deserialize, Serialize};
 struct DeskGame {
     labels: Vec<String>,
     parts: u32,
+}
+
+/// The store's collection that holds a row for each label taken.
+const STORED: &str = "taken";
+
+/// Takes `label`: into the state's list, and as a row of the store.
+fn take(desk: &mut DeskGame, store: &mut Store, label: String) {
+    store
+        .set(STORED, &label, &true)
+        .expect("a test's label is small");
+    desk.labels.push(label);
+}
+
+/// The desk's list, as `List` sends it.
+fn listed(desk: &DeskGame, store: &Store) -> Taken {
+    let stored = store
+        .list::<bool>(STORED, "")
+        .map(|row| row.expect("the desk wrote each row").0)
+        .collect();
+    Taken {
+        labels: desk.labels.clone(),
+        parts: desk.parts,
+        stored,
+    }
 }
 
 impl Actor for DeskGame {
@@ -36,7 +61,10 @@ impl Actor for DeskGame {
         command: DeskCommand,
     ) -> Result<(), Refusal> {
         match command {
-            DeskCommand::Take { label } => state.accept().0.labels.push(label),
+            DeskCommand::Take { label } => {
+                let (desk, ctx) = state.accept();
+                take(desk, ctx.store_mut(), label);
+            }
             DeskCommand::Refuse { why } => return Err(state.refuse(why)),
             DeskCommand::RefuseAtLength { chars } => return Err(state.refuse("x".repeat(chars))),
             DeskCommand::Arm { after_ms } => {
@@ -46,11 +74,18 @@ impl Actor for DeskGame {
             }
             DeskCommand::List => {
                 let (desk, ctx) = state.accept();
-                let taken = Taken {
-                    labels: desk.labels.clone(),
-                    parts: desk.parts,
-                };
+                let taken = listed(desk, ctx.store());
                 ctx.send(&player, taken).expect("a test's list is small");
+            }
+            DeskCommand::Late { label } => {
+                let refusal = state.refuse("too late");
+                let (desk, ctx) = state.accept();
+                if let Some(label) = label {
+                    take(desk, ctx.store_mut(), label);
+                    let taken = listed(desk, ctx.store());
+                    ctx.send(&player, taken).expect("a test's list is small");
+                }
+                return Err(refusal);
             }
         }
         Ok(())
@@ -58,8 +93,19 @@ impl Actor for DeskGame {
 
     fn on_message(state: Pending<'_, Self>, _from: Stub, message: ToDesk) -> Result<(), Refusal> {
         match message {
-            ToDesk::Take { label } => state.accept().0.labels.push(label),
+            ToDesk::Take { label } => {
+                let (desk, ctx) = state.accept();
+                take(desk, ctx.store_mut(), label);
+            }
             ToDesk::Refuse { why } => return Err(state.refuse(why)),
+            ToDesk::Late { label } => {
+                let refusal = state.refuse("too late");
+                let (desk, ctx) = state.accept();
+                if let Some(label) = label {
+                    take(desk, ctx.store_mut(), label);
+                }
+                return Err(refusal);
+            }
         }
         Ok(())
     }
@@ -83,7 +129,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use answers_types::{DeskCommand, Taken};
-    use jamfox::test::{Undelivered, World};
+    use jamfox::test::{Undelivered, World, allow_crashes};
     use serde::Serialize;
 
     /// A command the desk's `Command` has no variant for, as a page of another version might send.
@@ -128,7 +174,7 @@ mod tests {
             .expect("the desk ran the command");
 
         let sentence = "the game could not read this command: no handler for command Fly; this \
-                        game takes Take, Refuse, RefuseAtLength, Arm, List";
+                        game takes Take, Refuse, RefuseAtLength, Arm, List, Late";
         assert_eq!(stale, Err(Undelivered::NotRun(sentence.to_owned())));
         let listed: Taken = alice.received()[0].read();
         assert_eq!(listed.labels, ["a"]);
@@ -182,5 +228,50 @@ mod tests {
         assert_eq!(refused.refusal::<String>().as_deref(), Some("still no"));
         let listed: Taken = alice.received()[0].read();
         assert_eq!(listed.labels, ["a"]);
+    }
+
+    fn late(label: Option<&str>) -> DeskCommand {
+        DeskCommand::Late {
+            label: label.map(Into::into),
+        }
+    }
+
+    /// A command refused after it was accepted crashes its quantum, whether or not the handler
+    /// changed anything after accepting: the page's `send` fails as for a crash, never with the
+    /// reason, and the state, the store and the players are as before the command, the message it
+    /// sent never sent. The desk then goes on from its last commit.
+    #[test]
+    fn a_command_refused_after_it_was_accepted_crashes_and_changes_nothing() {
+        let world = World::new();
+        let alice = world.actor("desk", "main").connect("alice");
+        alice.send(&take("a")).expect("the desk ran the command");
+
+        let (sent, crashes) = allow_crashes(|| {
+            [
+                alice.send(&late(Some("b"))).map(|_| ()),
+                alice.send(&late(None)).map(|_| ()),
+            ]
+        });
+        alice
+            .send(&DeskCommand::List)
+            .expect("the desk ran the command");
+
+        assert_eq!(sent, [Err(Undelivered::Failed), Err(Undelivered::Failed)]);
+        assert_eq!(crashes.len(), 2, "{crashes:?}");
+        assert!(
+            crashes.iter().all(|c| c.actor.ends_with("desk.main")),
+            "{crashes:?}"
+        );
+        let received = alice.received();
+        assert_eq!(received.len(), 1, "the crash took back the list Late sent");
+        let listed: Taken = received[0].read();
+        assert_eq!(
+            listed,
+            Taken {
+                labels: vec!["a".into()],
+                parts: 0,
+                stored: vec!["a".into()],
+            }
+        );
     }
 }
