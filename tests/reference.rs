@@ -123,3 +123,18 @@ fn the_pages_name_this_release() {
         "the front page gives the dependency line with the tag {tag}"
     );
 }
+
+/// The recipe "A large value in chunked rows" is the actor of the test game `tests/chunks`, which
+/// `jamfox test tests/chunks` runs, so that the recipe's tests run in a world rather than only
+/// compile.
+#[test]
+fn the_chunked_rows_recipe_is_the_test_game_s_actor() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let recipes = fs::read_to_string(root.join("docs/src/content/docs/recipes.md")).unwrap();
+    let actor = fs::read_to_string(root.join("tests/chunks/map/src/main.rs")).unwrap();
+    let block = format!("```rust no_run test_harness\n{actor}```\n");
+    assert!(
+        recipes.contains(&block),
+        "recipes.md's chunked rows recipe and tests/chunks/map/src/main.rs differ"
+    );
+}

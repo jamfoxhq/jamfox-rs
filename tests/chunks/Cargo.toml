@@ -1,0 +1,16 @@
+# A game made for the SDK's own tests, which `jamfox test tests/chunks` runs: the actor of the
+# reference's recipe "A large value in chunked rows" (docs/src/content/docs/recipes.md), whose source
+# tests/reference.rs checks is the recipe's, so that the recipe's tests run in a world.
+[workspace]
+resolver = "3"
+members = ["map"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace.dependencies]
+jamfox = { path = "../.." }
+serde = { version = "1.0.229", features = ["derive"] }
