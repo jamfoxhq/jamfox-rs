@@ -1,0 +1,12 @@
+# The SDK's test game for the recipe of a large value in chunked rows: `jamfox test tests/chunks`
+# builds its actor and runs its tests.
+
+[actors.map]
+rust = "map"
+
+[ui]
+dir = "ui"
+
+[catalogue]
+title = "Chunks"
+tagline = "A game for the SDK's own tests."

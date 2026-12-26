@@ -33,7 +33,8 @@ it panics with advice, which crashes the quantum, and the state stays what it la
 over the limit straight out of `start` fails every start. Test the largest state your game allows
 with [`encoded_size`](/testing/#store-assets-and-encoded_size); binary data is smaller marked
 `jamfox::bytes` ([Bytes](/commands/#bytes)). State that grows, such as players, moves or a map,
-goes in rows of its own.
+goes in rows of its own, and a single value bigger than a row in rows of a fixed size
+([Recipes: A large value in chunked rows](/recipes/#a-large-value-in-chunked-rows)).
 
 A saved state must read back as the same value:
 
