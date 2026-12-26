@@ -4,7 +4,7 @@ description: What the jamfox crate is, the dependency line that pins it, the sha
 ---
 
 The `jamfox` crate is the Rust SDK: you write each of a game's actor types with it. This reference
-covers its API, version 0.3.1, the tag `v0.3.1`. The platform's own behaviour, what happens at a
+covers its API, version 0.4.0, the tag `v0.4.0`. The platform's own behaviour, what happens at a
 limit, on a crash or to a page, is in the [guide](https://docs.jamfox.com/), and these pages link to
 it rather than repeat it.
 
@@ -14,7 +14,7 @@ Name the SDK in the workspace's `Cargo.toml` by its git address and a tag, with 
 
 ```toml
 [workspace.dependencies]
-jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.3.1" }
+jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.4.0" }
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -35,6 +35,16 @@ release of the `jamfox` command: a release of the SDK may ask the runtime for so
 command lacks, and that command then refuses the game's actor, or the test's call, naming what it
 lacks. While the SDK's version is 0.x, a tag that could break a game's actors or its tests raises
 the minor version.
+
+### Upgrading from 0.3
+
+- `Pending::check` hands back the `Ok`'s value rather than the `Pending`, so
+  `let state = state.check(..)?;` becomes `state.check(..)?;`, or `let value = state.check(..)?;`
+  for a check that returns what it found. A rebinding left in place fails to compile with
+  ``no method named `accept` found for unit type `()` ``.
+- A handler that returns `Err` after `accept()` now crashes the quantum rather than refusing, and no
+  compiler error announces it: refuse before `accept()`, and return `Ok(())` after it
+  ([Commands and refusals: Refusing after accepting](/commands/#refusing-after-accepting)).
 
 ## The shape of an actor crate
 
@@ -120,7 +130,7 @@ fn main() {
 
 For a whole game built this way, clone the [starter](https://github.com/jamfoxhq/starter): rock,
 paper, scissors for two, with its tests. The SDK's repository has an
-[example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.3.1/example) of two actor types that
+[example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.4.0/example) of two actor types that
 message each other: a lobby and the tables it opens.
 
 ## Words these pages use

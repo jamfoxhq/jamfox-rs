@@ -133,7 +133,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.3.1" }
+//! jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.4.0" }
 //! serde = { version = "1", features = ["derive"] }
 //! ```
 //!

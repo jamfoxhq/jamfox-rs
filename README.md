@@ -11,7 +11,7 @@ A game depends on it by git address, pinned to a release's tag:
 
 ```toml
 [dependencies]
-jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.3.1" }
+jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.4.0" }
 serde = { version = "1", features = ["derive"] }
 ```
 
