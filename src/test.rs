@@ -297,7 +297,8 @@ impl Player {
         answered(&sent)
     }
 
-    /// The messages that reached the player since the last read.
+    /// The messages that reached the player since the last read. Reading takes them, so a second
+    /// read with no event between is empty.
     #[track_caller]
     pub fn received(&self) -> Vec<Message> {
         let read = call(json!({

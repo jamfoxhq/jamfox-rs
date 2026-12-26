@@ -1,6 +1,6 @@
 ---
 title: Testing
-description: The whole of jamfox::test - World, WorldActor, Player, Message, Replies, Undelivered, advance, allow_crashes and Crash, requests, reply, Request and Reply, store, assets and encoded_size - with the rule that messages between actors need the clock to move, and worked tests of a command, a refusal, a command the game cannot read, a restart, a timer, two actor types, a crash and a profile.
+description: The whole of jamfox::test - World, WorldActor, Player, Message, Replies, Undelivered, advance, allow_crashes and Crash, requests, reply, Request and Reply, store, assets and encoded_size - with the rule that messages between actors need the clock to move, and worked tests of a command, a player's latest view, a refusal, a command the game cannot read, a restart, a timer, two actor types, a crash and a profile.
 ---
 
 `jamfox test` runs a game's tests in the sandbox its actors run in. What it builds and runs, the
@@ -131,8 +131,10 @@ at this instant`. The usual causes:
   ([Undelivered](#undelivered));
 - the actor's world was full when the connect would have made it (above).
 
-`received` is every message the actor sent the player since the last call, in order. A refusal is
-not among them: it is the command's answer. What `on_connect` sent is there as soon as `connect` returns.
+`received` is every message the actor sent the player since the last call, in order. Reading
+takes them, so a second call with no event between returns nothing
+([A player's latest view](#a-players-latest-view)). A refusal is not among them: it is the
+command's answer. What `on_connect` sent is there as soon as `connect` returns.
 
 `disconnect` closes the player's page, and the actor hears them leave at once. It takes the
 `Player` by value, so the player cannot be used after it; connect again for a player who comes
@@ -519,6 +521,69 @@ fn an_increment_reaches_every_player() {
     }
 }
 ```
+
+## A player's latest view
+
+A game that sends each player their whole view on every change, as
+[One kind for every view](/recipes/#one-kind-for-every-view-with-serdetag) does, leaves a test
+asking what the page shows now. `received()` cannot answer twice, since its second read with no
+event between is empty, so a test keeps the newest view itself:
+
+```rust no_run test_harness
+use jamfox::test::{Player, World};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize)]
+enum Command {
+    Increment { by: i64 },
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+struct Value {
+    value: i64,
+}
+
+/// A player, and the newest view of one kind they have been sent.
+struct Viewer<V> {
+    player: Player,
+    kind: &'static str,
+    view: Option<V>,
+}
+
+impl<V: DeserializeOwned> Viewer<V> {
+    fn new(player: Player, kind: &'static str) -> Self {
+        Viewer { player, kind, view: None }
+    }
+
+    /// What the player's page shows now: the newest view sent since the last look, or else the
+    /// one kept from it.
+    fn view(&mut self) -> &V {
+        let received = self.player.received();
+        if let Some(newest) = received.iter().rev().find(|m| m.kind() == self.kind) {
+            self.view = Some(newest.read());
+        }
+        self.view.as_ref().expect("the player has been sent a view")
+    }
+}
+
+#[test]
+fn the_view_stays_until_a_command_changes_it() {
+    let world = World::new();
+    let counter = world.actor("counter", "main");
+    let mut alice = Viewer::<Value>::new(counter.connect("alice"), "Value");
+    assert_eq!(alice.view(), &Value { value: 0 });
+    // Nothing happened between, so nothing new reached alice, and her view is the one kept.
+    assert_eq!(alice.view(), &Value { value: 0 });
+
+    alice.player.send(&Command::Increment { by: 4 }).expect("the command got through");
+    assert_eq!(alice.view(), &Value { value: 4 });
+}
+```
+
+A test of exactly which messages an act sent reads `received()` itself, as
+[A command and what players receive](#a-command-and-what-players-receive) does: `view()` keeps the
+newest of one kind and drops the rest.
 
 ## A refusal
 
