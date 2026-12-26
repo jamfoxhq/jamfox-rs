@@ -347,8 +347,9 @@ serde's traits, and none of the SDK's.
   added since reads with `#[serde(default)]`, and a field the reader does not know is ignored.
 - A type that serde writes one way for people and another for machines, such as a uuid, a date or
   an IP address, is written the way for people: a page gets the string it would show.
-- NaN and the infinities arrive as themselves. Bytes marked with `serde_bytes` are MessagePack
-  bytes.
+- NaN and the infinities arrive as themselves.
+- A `Vec<u8>` is a list of integers, as any list is, unless its field is marked
+  `jamfox::bytes` ([Bytes](#bytes)).
 - A unit struct is nil, as `()` is, wherever it is in a value, so a page reads it as `null`. A
   message that is itself a unit struct or a unit variant is sent with an empty map as its payload.
 - A map's keys need not be strings, but a page's object has only string keys. A command field such
@@ -357,6 +358,45 @@ serde's traits, and none of the SDK's.
 - The SDK does not turn on serde_json's `float_roundtrip` feature. A game that reads floats with
   serde_json itself, and needs each to read back as the float written, turns it on in its own
   `Cargo.toml`.
+
+### Bytes
+
+A `Vec<u8>`, a `[u8]` or a `[u8; N]` is written as serde writes any list, an array of integers:
+1 byte each under 128 and 2 each from 128, so 3,000 random bytes take about 4,500. A field marked
+`#[serde(with = "jamfox::bytes")]` is written as MessagePack's bytes, bin, instead: 1 byte each
+after a length, so the same 3,000 take 3,003.
+
+Mark a field by what the page wants of it. A list of numbers the page maps over, such as a hand of
+cards, stays unmarked, and the browser client decodes it as an `Array`. Opaque binary data, such as
+a bitmap or a compressed blob, is marked, and the client decodes it as a `Uint8Array`
+([Values](https://docs.jamfox.com/client/values/)).
+
+```rust
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+struct Map {
+    width: u16,
+    /// One bit a tile.
+    #[serde(with = "jamfox::bytes")]
+    bits: Vec<u8>,
+}
+
+let map = Map { width: 320, bits: vec![0xff; 3000] };
+// 3,000 bytes, and a few for the map, its fields' names and the length.
+assert!(jamfox::test::encoded_size(&map) < 3100);
+```
+
+- It writes a `Vec<u8>`, a `Box<[u8]>`, a `[u8; N]`, or a `&[u8]` in a type that is only sent, and
+  reads a `Vec<u8>`, a `Box<[u8]>` or a `[u8; N]`, the last only from exactly N bytes. An
+  `Option<Vec<u8>>` is not served. An empty field is bin of no bytes.
+- It reads bin, an array of integers from 0 to 255, so that a row or a message written before the
+  field was marked still reads, and a string, as its UTF-8 bytes. So in an enum with
+  `#[serde(untagged)]`, a variant of bytes placed before a variant of a `String` takes the string.
+- It reads inside an enum with `#[serde(tag)]` or `#[serde(untagged)]`, and through
+  `#[serde(flatten)]`, as it does anywhere else.
+- Bytes have no JSON form, so a value holding them does not read as a `serde_json::Value`: a test
+  reads such a message as the game's type ([Testing](/testing/#message-and-replies)).
 
 The browser client decodes each message into a plain value, and encodes each command from one
 ([Browser client](https://docs.jamfox.com/reference/browser-client/)).

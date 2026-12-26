@@ -296,7 +296,8 @@
 //! A row is small: the store keeps a value of at most 4 KiB of MessagePack, under a collection's
 //! name and a key of at most 256 bytes each, and [`Store::set`] returns [`Misuse`] past them,
 //! having stored nothing. A Snapshot actor's whole state is one row, so a Snapshot is for small
-//! state, and what grows is kept as rows of its own.
+//! state, and what grows is kept as rows of its own. Binary data is smaller in a field marked
+//! [`jamfox::bytes`](bytes).
 //!
 //! # Asking the platform
 //!
@@ -343,6 +344,7 @@
 //! constructor. A game's native tests therefore test its own functions.
 #![deny(unsafe_code)]
 
+pub mod bytes;
 mod command;
 mod ctx;
 mod encoding;

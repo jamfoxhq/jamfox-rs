@@ -19,9 +19,8 @@ serde = { version = "1.0.229", features = ["derive", "std"] }
 # A key its type writes as JSON (`key json`), and a player's profile, which the platform sends as a
 # JSON document.
 serde_json = "1.0.151"
-
-[dev-dependencies]
-# Only to test that bytes a game marks as bytes are written as MessagePack bin, as the README says.
+# What `jamfox::bytes` writes and reads a field with, as MessagePack's bytes, privately: nothing of
+# it is in the SDK's public API.
 serde_bytes = "0.11.19"
 
 # A workspace of its own, with its own lock, where its native tests run. The example game and the
