@@ -51,6 +51,12 @@ use crate::{Player, PlayerId};
 pub(crate) const REBUILD: &str =
     "the runtime and this SDK disagree about the ABI, so rebuild the game against this runtime";
 
+/// The end of the complaint about a player who arrives with no document, which a runtime from
+/// before documents sends every player as: rebuilding the game changes nothing there.
+pub(crate) const NO_DOCUMENT: &str = "the runtime running this actor is older than its SDK and \
+     tells it nothing of who a player is, so no player reaches the game; update the jamfox \
+     command to its latest release";
+
 /// The realm of the runtime's own services.
 pub(crate) const JAMFOX: &str = "jamfox";
 /// The realm of the players.
@@ -578,20 +584,20 @@ impl<'b> Reader<'b> {
     }
 
     /// The player `id`, as the document that follows their peer, `[bytes(document)]`, says they
-    /// are; or why not, when there is no document or it does not read. What follows the document
-    /// is passed over.
-    pub(crate) fn document(&mut self, id: PlayerId) -> Result<Player, String> {
+    /// are; `None` when there is no document, or why not, when it does not read. What follows the
+    /// document is passed over.
+    pub(crate) fn document(&mut self, id: &PlayerId) -> Result<Option<Player>, String> {
         let Some(document) = self.appended_bytes("document")? else {
-            return Err(format!("it carries no document for player/{id}"));
+            return Ok(None);
         };
-        player::player(id, document)
+        player::player(id.clone(), document).map(Some)
     }
 
-    /// The peers list, of which the players are kept, and why each player whose entry does not
-    /// read as one, for want of a document that reads, was left out. A count bigger than the bytes
-    /// left could hold runs out of bytes, and is cut short, before it has set aside anything for
-    /// peers that are not there; an entry whose peer does not read fails the whole list, since
-    /// nothing says whom it was for.
+    /// The peers list, of which the players are kept, and a line for stderr for each player whose
+    /// entry does not read as one, for want of a document that reads, saying who was left out and
+    /// what to do. A count bigger than the bytes left could hold runs out of bytes, and is cut
+    /// short, before it has set aside anything for peers that are not there; an entry whose peer
+    /// does not read fails the whole list, since nothing says whom it was for.
     pub(crate) fn peers(&mut self) -> Result<(BTreeMap<PlayerId, Player>, Vec<String>), String> {
         let count = u32::from_le_bytes(self.array("peers list")?);
         let mut players = BTreeMap::new();
@@ -601,13 +607,16 @@ impl<'b> Reader<'b> {
             let Some(id) = entry.peer("peers list")? else {
                 continue;
             };
-            match entry.document(id) {
-                Ok(player) => {
-                    players.insert(player.id.clone(), player);
+            let left =
+                |why: &str| format!("the Start from jamfox/stubs left player/{id} out: {why}");
+            match entry.document(&id) {
+                Ok(Some(player)) => {
+                    players.insert(id, player);
                 }
-                Err(why) => left_out.push(format!(
-                    "the Start from jamfox/stubs left a player out: {why}"
-                )),
+                Ok(None) => left_out.push(left(&format!(
+                    "its entry carries no document; {NO_DOCUMENT}"
+                ))),
+                Err(why) => left_out.push(left(&format!("{why}; {REBUILD}"))),
             }
         }
         Ok((players, left_out))
@@ -890,11 +899,19 @@ mod tests {
         assert_eq!(
             read.left_out,
             [
-                "the Start from jamfox/stubs left a player out: it carries no document for \
-                 player/bob",
-                "the Start from jamfox/stubs left a player out: the document of player/carol does \
-                 not read: missing field `profile` at line 1 column 2",
-                "the Start from jamfox/stubs left a player out: its document is cut short",
+                format!(
+                    "the Start from jamfox/stubs left player/bob out: its entry carries no \
+                     document; {NO_DOCUMENT}"
+                ),
+                format!(
+                    "the Start from jamfox/stubs left player/carol out: the document of \
+                     player/carol does not read: missing field `profile` at line 1 column 2; \
+                     {REBUILD}"
+                ),
+                format!(
+                    "the Start from jamfox/stubs left player/dan out: its document is cut short; \
+                     {REBUILD}"
+                ),
             ]
         );
     }

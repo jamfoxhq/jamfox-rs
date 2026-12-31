@@ -4,8 +4,8 @@
 use std::fmt::Display;
 
 use crate::frame::{
-    ACTOR, ACTOR_SERVICE, CONNECT, Channel, DISCONNECT, FAILED, FIRED, JAMFOX, Message, PLAYER,
-    REBUILD, REFUSED, Reader, START, STUBS, TIMERS, UNAVAILABLE, UNDELIVERED,
+    ACTOR, ACTOR_SERVICE, CONNECT, Channel, DISCONNECT, FAILED, FIRED, JAMFOX, Message,
+    NO_DOCUMENT, PLAYER, REBUILD, REFUSED, Reader, START, STUBS, TIMERS, UNAVAILABLE, UNDELIVERED,
 };
 use crate::persistence::Keep;
 use crate::{
@@ -38,8 +38,8 @@ pub fn run<A: Actor>() -> ! {
         fail_start(advice.replace("Command", "Message"));
     }
     let (channel, start) = Channel::open();
-    for why in &start.left_out {
-        disagree(why);
+    for line in &start.left_out {
+        eprintln!("jamfox: {line}");
     }
     if let Err(why) = own_type::<A>(&start.me) {
         fail_start(why);
@@ -316,8 +316,9 @@ fn undelivered<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
 /// actor and any other's is passed over, or one of the actor's messages never to be delivered. The
 /// start comes only first, and [`Channel::open`](crate::frame::Channel::open) takes it. A player
 /// arrives with their document, which the runtime always gives for a player; a connect that
-/// carries none, or one that does not read, is said on stderr as any message that does not read
-/// is, and reaches no handler.
+/// carries one that does not read is said on stderr as any message that does not read is, and
+/// one that carries none, as a runtime from before documents sends, is said on stderr with what
+/// to do about that. Neither reaches a handler.
 fn from_stubs<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
     if message.kind == UNDELIVERED {
         return undelivered(state, ctx, message);
@@ -339,8 +340,14 @@ fn from_stubs<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
         return;
     };
     if arrived {
-        let player = match fields.document(player) {
-            Ok(player) => player,
+        let player = match fields.document(&player) {
+            Ok(Some(player)) => player,
+            Ok(None) => {
+                return eprintln!(
+                    "jamfox: a Connect from jamfox/stubs carries no document for player/{player}; \
+                     {NO_DOCUMENT}"
+                );
+            }
             Err(why) => return unreadable(message, why),
         };
         ctx.handling(message.at);
@@ -1312,9 +1319,9 @@ mod tests {
                      1 to 64"
                 ),
                 line("a Connect from jamfox/stubs could not be read: its peer is cut short"),
-                line(
-                    "a Connect from jamfox/stubs could not be read: it carries no document for \
-                     player/bob"
+                format!(
+                    "jamfox: a Connect from jamfox/stubs carries no document for player/bob; \
+                     {NO_DOCUMENT}"
                 ),
                 line(
                     "a Connect from jamfox/stubs could not be read: the document of player/bob \

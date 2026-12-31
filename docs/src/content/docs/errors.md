@@ -114,6 +114,10 @@ once, or that Jamfox handed over something this build cannot read, which the SDK
 it handles the rest of the batch; a line that advises rebuilding the game against the runtime means
 the SDK and the runtime disagree. A player's connect whose profile does not read is one of these:
 `on_connect` does not run for it, and a start leaves that player out of `ctx.players()`, saying so,
-and reads the rest. A panic's message and its place reach stderr too. Under
+and reads the rest. A connect or a start's entry that carries no profile at all is said the same
+way, but the line advises updating the `jamfox` command, whose older releases tell an actor nothing
+of who a player is. A player left out of a start is not here as far as the instance knows until
+they connect again: `send_all` skips them, a command of theirs still reaches `on_command` from an
+id `ctx.players()` does not list, and `on_disconnect` can run for them. A panic's message and its place reach stderr too. Under
 `jamfox serve` and `jamfox test` each line is printed with the actor's name
 ([Running it locally: The log](https://docs.jamfox.com/guides/running-locally/#the-log)).
