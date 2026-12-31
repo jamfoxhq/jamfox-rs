@@ -4,7 +4,7 @@ description: What the jamfox crate is, the dependency line that pins it, the sha
 ---
 
 The `jamfox` crate is the Rust SDK: you write each of a game's actor types with it. This reference
-covers its API, version 0.4.0, the tag `v0.4.0`. The platform's own behaviour, what happens at a
+covers its API, version 0.5.0, the tag `v0.5.0`. The platform's own behaviour, what happens at a
 limit, on a crash or to a page, is in the [guide](https://docs.jamfox.com/), and these pages link to
 it rather than repeat it.
 
@@ -14,7 +14,7 @@ Name the SDK in the workspace's `Cargo.toml` by its git address and a tag, with 
 
 ```toml
 [workspace.dependencies]
-jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.4.0" }
+jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.5.0" }
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -35,6 +35,20 @@ release of the `jamfox` command: a release of the SDK may ask the runtime for so
 command lacks, and that command then refuses the game's actor, or the test's call, naming what it
 lacks. While the SDK's version is 0.x, a tag that could break a game's actors or its tests raises
 the minor version.
+
+### Upgrading from 0.4
+
+- A player arrives with who they are: `on_connect` takes `player: &Player`, whose `id` is the
+  `PlayerId` it took before and whose `profile.handle` is the player's handle
+  ([Players and views: Player](/players/#player)). Write `player.id` where the id was used.
+- `ctx.players()` returns `Vec<Player>`, each with its profile, in `start` and `resume` too: map it
+  to `.id` where ids are wanted.
+- `ctx.ask_profile`, `on_profile` and `ProfileError` are gone, since every profile comes with its
+  player. Delete them, and any state that held a name until a lookup answered.
+- In tests, `requests`, `reply`, `Request` and `Reply` are gone: connect a player with a handle by
+  `actor.connect_as(player, &profile(handle))` ([Testing: Who a player is](/testing/#who-a-player-is)).
+- It needs the jamfox command's release that tells an actor who its players are; with an older one,
+  an actor hears no player arrive, and says so on stderr.
 
 ### Upgrading from 0.3
 
@@ -130,7 +144,7 @@ fn main() {
 
 For a whole game built this way, clone the [starter](https://github.com/jamfoxhq/starter): rock,
 paper, scissors for two, with its tests. The SDK's repository has an
-[example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.4.0/example) of two actor types that
+[example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.5.0/example) of two actor types that
 message each other: a lobby and the tables it opens.
 
 ## Words these pages use
