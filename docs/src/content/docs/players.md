@@ -97,9 +97,12 @@ A connected player: their id, and the profile the platform gives with them as th
 as a field of its own, so a game reads a `Player` and never makes one; a test connects a player
 with a profile of its choosing ([Testing: Who a player is](/testing/#who-a-player-is)).
 
-What it holds is as fresh as the player's latest connect. A player who is here and whose profile
-changes, because they changed their handle say, connects again: `on_connect` runs again with the
-new `Player`, and `ctx.players()` holds it from then on. A player who has left is told of again
+What it holds is as fresh as the player's latest connect, not as what the platform says of them
+now. A player who changes their handle while here is not told of at once: the new profile arrives
+the next time their page connects to the actor, as after a reconnect or a move, when `on_connect`
+runs again with the new `Player` and `ctx.players()` holds it from then on. `on_connect` may also
+run again with a `Player` equal to the one the actor holds, so a game takes it as "bring this
+page up to date", not as "something about the player changed". A player who has left is told of again
 only when they come back, so a handle a game stored for a player who is not here is as old as
 their last connect.
 

@@ -156,10 +156,11 @@ impl<'de> Deserialize<'de> for PlayerId {
 ///
 /// [`on_connect`](crate::Actor::on_connect) is given one, and [`Ctx::players`](crate::Ctx::players)
 /// lists everyone connected as one apiece. What it holds is as fresh as the player's latest
-/// connect: when what the platform says of a player who is here changes, the actor hears them
-/// connect again, with the new `Player`, and until then it keeps the one it was given. A player
-/// who has left is told of again only when they come back, so a profile a game stored for them is
-/// as old as their last connect.
+/// connect, not as what the platform says of them now: a player who changes their handle while
+/// here is heard to connect again with the new `Player` only the next time their page connects to
+/// the actor, as after a reconnect or a move, and until then the actor keeps the one it was given.
+/// A player who has left is told of again only when they come back, so a profile a game stored
+/// for them is as old as their last connect.
 ///
 /// It is `#[non_exhaustive]`: a later release may tell the actor more of a player, as a field of
 /// its own, so a game reads a `Player` and never makes one.
@@ -234,7 +235,7 @@ mod tests {
         PlayerId::new("alice".to_owned()).unwrap()
     }
 
-    fn named(handle: &str) -> Player {
+    fn alice_as(handle: &str) -> Player {
         Player {
             id: alice(),
             profile: Profile {
@@ -247,14 +248,14 @@ mod tests {
     fn a_document_reads_as_its_profile_and_passes_over_what_this_build_does_not_know() {
         assert_eq!(
             player(alice(), br#"{"profile":{"handle":"ada"}}"#),
-            Ok(named("ada"))
+            Ok(alice_as("ada"))
         );
         assert_eq!(
             player(
                 alice(),
                 br#"{"friends":[1,2],"profile":{"avatar":"a.png","handle":"ada"},"x":null}"#
             ),
-            Ok(named("ada"))
+            Ok(alice_as("ada"))
         );
     }
 

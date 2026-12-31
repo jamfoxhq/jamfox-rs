@@ -835,3 +835,6 @@ fn everyone_is_shown_by_their_handle() {
 - **Sleep, start threads or reach the network**, as an actor cannot
   ([Testing a game: The sandbox](https://docs.jamfox.com/guides/testing/#the-sandbox)).
 - **Move the clock back.** It only goes forward, with `advance`.
+- **Give a player who is here a new profile at the same actor.** `connect_as` a player already
+  connected to that actor fails as `connect` does, so a test cannot make `on_connect` run again
+  with a changed profile; it can disconnect the player and connect them again with the new one.

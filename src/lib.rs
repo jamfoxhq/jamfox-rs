@@ -306,8 +306,9 @@
 //! A player connects as a [`Player`]: their [`PlayerId`], and the [`Profile`] the platform gives
 //! with them, whose [`handle`](Profile::handle) is what a game shows. [`Actor::on_connect`] is
 //! given it, and [`Ctx::players`] lists everyone here so, in every instance, with nothing for the
-//! game to ask or keep. A player who is here and whose profile has changed connects again, with
-//! the new one.
+//! game to ask or keep. A profile is as fresh as the player's latest connect: one that changes
+//! while the player is here reaches the actor the next time their page connects to it, as a
+//! connect again with the new one.
 //!
 //! # What an actor's state should not hold
 //!
@@ -696,7 +697,8 @@ pub trait Actor: Sized + 'static {
     /// given, the player having changed their handle, say: send whatever brings them up to date,
     /// usually their whole view, and take the profile as the player's from then on. A client that
     /// comes back having missed nothing, with the same profile, while the player is still here, is
-    /// not told of. If its quantum crashes, the player stays connected: it runs again alone if it
+    /// not told of; but it may run again with a `Player` equal to the one the actor holds, so it
+    /// says the player's page needs bringing up to date, not that anything about them changed. If its quantum crashes, the player stays connected: it runs again alone if it
     /// shared the quantum with other events, and if it crashes alone the connect is dropped and it
     /// does not run again for it, the next instance's start listing the player instead, with the
     /// profile the connect carried.
