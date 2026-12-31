@@ -209,7 +209,9 @@ nanoseconds, so send a number of milliseconds instead.
 ```rust no_run
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use jamfox::{Actor, Ctx, Error, Main, Next, Pending, PlayerId, Refusal, Setup, Snapshot, Timer};
+use jamfox::{
+    Actor, Ctx, Error, Main, Next, Pending, Player, PlayerId, Refusal, Setup, Snapshot, Timer,
+};
 use serde::{Deserialize, Serialize};
 
 const ANSWERING: Duration = Duration::from_secs(30);
@@ -261,9 +263,9 @@ impl Actor for QuizGame {
         Ok(QuizGame::default())
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
         if let Some(question) = self.question(ctx.now()) {
-            ctx.send(&player, question).expect("two numbers are never too big");
+            ctx.send(&player.id, question).expect("two numbers are never too big");
         }
     }
 
@@ -320,7 +322,7 @@ not seat everyone seats only those who ask, with a command of its own, and lets 
 first to join, start the game. A player connected but not seated is a spectator.
 
 ```rust no_run
-use jamfox::{Actor, Ctx, Error, Main, Pending, PlayerId, Refusal, Setup, Snapshot};
+use jamfox::{Actor, Ctx, Error, Main, Pending, Player, PlayerId, Refusal, Setup, Snapshot};
 use serde::{Deserialize, Serialize};
 
 jamfox::actor_types! { Lobby = "lobby": jamfox::Nothing, key Main; }
@@ -363,7 +365,7 @@ impl Actor for LobbyGame {
         Ok(LobbyGame::default())
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, _player: PlayerId) {
+    fn on_connect(&mut self, ctx: &mut Ctx, _player: &Player) {
         self.send_seats(ctx);
     }
 
@@ -406,7 +408,7 @@ empty for a while, with a timer that its last player leaving sets and its next a
 ```rust no_run
 use std::time::Duration;
 
-use jamfox::{Ctx, Next, PlayerId, Timer};
+use jamfox::{Ctx, Next, Player, PlayerId, Timer};
 
 const IDLE: Duration = Duration::from_secs(30 * 60);
 
@@ -417,7 +419,7 @@ fn on_disconnect(ctx: &mut Ctx, _player: PlayerId) {
     }
 }
 
-fn on_connect(ctx: &mut Ctx, _player: PlayerId) {
+fn on_connect(ctx: &mut Ctx, _player: &Player) {
     ctx.cancel_timer("idle");
 }
 
@@ -497,7 +499,9 @@ The tests run in a world: an eviction brings the map back, and changing one tile
 
 ```rust no_run test_harness
 // map/src/main.rs
-use jamfox::{Actor, Ctx, Error, Main, Manual, Pending, PlayerId, Refusal, Setup, Store, within};
+use jamfox::{
+    Actor, Ctx, Error, Main, Manual, Pending, Player, PlayerId, Refusal, Setup, Store, within,
+};
 use serde::{Deserialize, Serialize};
 
 jamfox::actor_types! { Map = "map": jamfox::Nothing, key Main; }
@@ -590,11 +594,11 @@ impl Actor for Bitmap {
         Bitmap::load(setup.store())
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
         let map = Bits {
             bits: self.bits.clone(),
         };
-        ctx.send(&player, map)
+        ctx.send(&player.id, map)
             .expect("7,209 bytes is within a message's 64 KiB");
     }
 

@@ -13,8 +13,8 @@
 //! # Actor tests
 //!
 //! A [`World`] plays the game's actors as the servers do, from the modules `jamfox test` builds
-//! for the tests, on the test's clock: a test acts as players and as the platform, and reads what
-//! a page and the platform would.
+//! for the tests, on the test's clock: a test acts as players, and says who they are, as the
+//! platform would, and reads what a page would.
 //!
 //! ```no_run
 //! use std::time::Duration;
@@ -33,8 +33,7 @@
 //! Every call runs whatever its act leads to at the clock's present instant before it returns, and
 //! time passes only when the test advances it. A quantum that crashes fails the test at the call
 //! that ran it, saying why and what the actors wrote, unless the call was made inside
-//! [`allow_crashes`]. The test is the platform: what the actors ask of it waits in [`requests`] for
-//! the test's [`reply`], a [`Reply`] such as [`Reply::found`].
+//! [`allow_crashes`].
 
 use std::fmt;
 use std::time::Duration;
@@ -103,20 +102,18 @@ pub fn store() -> Store {
     Store::new()
 }
 
-/// A [`Profile`] whose handle is `handle`, for [`Reply::found`] to answer a profile's lookup with,
-/// so that a test names the profile's fields in Rust, where a misspelt one fails to compile, rather
-/// than in JSON. Any text is taken, a handle the platform would never give among them, so a test
-/// can hand a game one. A field `Profile` gains later takes its default here, and gets a method of
-/// its own to set it. Like [`encoded_size`], it calls nothing in the runtime, so it works on any
-/// target.
+/// A [`Profile`] whose handle is `handle`, for [`WorldActor::connect_as`] to connect a player
+/// with, so that a test names the profile's fields in Rust, where a misspelt one fails to compile,
+/// rather than in JSON. Any text is taken, a handle the platform would never give among them, so a
+/// test can hand a game one. A field `Profile` gains later takes its default here, and gets a
+/// method of its own to set it. Like [`encoded_size`], it calls nothing in the runtime, so it works
+/// on any target.
 ///
 /// ```
-/// use jamfox::test::{Reply, profile};
+/// use jamfox::test::profile;
 ///
 /// let ada = profile("ada-l");
 /// assert_eq!(ada.handle, "ada-l");
-/// let reply = Reply::found(&ada);
-/// # assert_eq!(reply, Reply::found(&serde_json::json!({ "handle": "ada-l" })));
 /// ```
 pub fn profile(handle: &str) -> Profile {
     Profile {
@@ -153,25 +150,6 @@ pub fn allow_crashes<R>(calls: impl FnOnce() -> R) -> (R, Vec<Crash>) {
     let answered = calls();
     let allowed = call(json!({ "call": "allowed" }));
     (answered, field(&allowed, "crashes"))
-}
-
-/// Every request the actors of the test's worlds sent the platform since the test last asked, each
-/// waiting for [`reply`]: the test is the platform, every service of it.
-#[track_caller]
-pub fn requests() -> Vec<Request> {
-    let asked = call(json!({ "call": "requests" }));
-    field(&asked, "requests")
-}
-
-/// Replies to `request` with `reply`, as the platform's service would.
-#[track_caller]
-pub fn reply(request: &Request, reply: Reply) {
-    call(json!({
-        "call": "reply",
-        "id": request.id,
-        "kind": reply.kind,
-        "payload": reply.payload,
-    }));
 }
 
 /// Worlds the test plays the game's actors in, as the servers play them: each holds any number of
@@ -222,6 +200,12 @@ impl WorldActor {
     /// it sends them reaches [`Player::received`]. `player` is held to the rule every player's id
     /// is, 1 to 64 of `A-Z`, `a-z`, `0-9`, `-` and `_`, and a test naming any other id fails here.
     /// It panics if the world turns them away; [`WorldActor::try_connect`] answers why instead.
+    ///
+    /// Who the player is, the profile the actor is given with them, is what the world already has
+    /// for them: as a page's connection carries what the platform says of its player to every
+    /// actor it reaches, a player connected to one actor of the world arrives at the next with the
+    /// profile they are connected with there. A player connected to no actor of the world arrives
+    /// with the profile whose handle is their id. [`WorldActor::connect_as`] says another.
     #[track_caller]
     pub fn connect(&self, player: &str) -> Player {
         self.try_connect(player)
@@ -235,12 +219,51 @@ impl WorldActor {
     /// away: the player's next [`Player::send`] answers `Broken`.
     #[track_caller]
     pub fn try_connect(&self, player: &str) -> Result<Player, Undelivered> {
-        let connected = call(json!({
+        self.connecting(player, None)
+    }
+
+    /// [`WorldActor::connect`], with `profile` as who the player is: the actor's
+    /// [`on_connect`](crate::Actor::on_connect) is given it, and its
+    /// [`Ctx::players`](crate::Ctx::players) lists the player with it.
+    ///
+    /// It is the profile of the player's connection to the world from then on, as a page's is: the
+    /// player arrives with it at every actor of the world they connect to next with
+    /// [`connect`](WorldActor::connect), until another `connect_as` says another or they have
+    /// disconnected from every actor of the world.
+    ///
+    /// ```no_run
+    /// use jamfox::test::{World, profile};
+    ///
+    /// let world = World::new();
+    /// let alice = world.actor("lobby", "main").connect_as("alice", &profile("ada-l"));
+    /// ```
+    #[track_caller]
+    pub fn connect_as(&self, player: &str, profile: &Profile) -> Player {
+        self.try_connect_as(player, profile)
+            .unwrap_or_else(|refused| panic!("jamfox::test: {player} was turned away: {refused:?}"))
+    }
+
+    /// [`WorldActor::connect_as`], answering why the world turned the player away, as
+    /// [`WorldActor::try_connect`] does.
+    #[track_caller]
+    pub fn try_connect_as(&self, player: &str, profile: &Profile) -> Result<Player, Undelivered> {
+        self.connecting(player, Some(profile))
+    }
+
+    /// Connects `player`, with a document whose `profile` is `profile` when there is one, and with
+    /// none for the world to keep the one it has.
+    #[track_caller]
+    fn connecting(&self, player: &str, profile: Option<&Profile>) -> Result<Player, Undelivered> {
+        let mut input = json!({
             "call": "connect",
             "world": self.world,
             "actor": self.actor,
             "player": player,
-        }));
+        });
+        if let Some(profile) = profile {
+            input["document"] = json!({ "profile": profile });
+        }
+        let connected = call(input);
         if let Some(refused) = connected.get("refused") {
             return Err(undelivered(refused));
         }
@@ -476,76 +499,6 @@ pub struct Crash {
     pub reason: String,
 }
 
-/// A request an actor sent the platform, waiting for the test to [`reply`] to it: whose it
-/// was, `<world>/<type>.<key>`, the service and kind it asked, and its payload, its fields in the
-/// ABI's encodings. A later SDK may say more of a request, so a pattern on it needs `..`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[non_exhaustive]
-pub struct Request {
-    id: u64,
-    pub actor: String,
-    pub service: String,
-    pub kind: String,
-    pub payload: Vec<u8>,
-}
-
-impl Request {
-    /// The player a profile's lookup asks about, `ctx.ask_profile`'s request to `jamfox/profiles`;
-    /// `None` for any other request.
-    pub fn player(&self) -> Option<String> {
-        if (self.service.as_str(), self.kind.as_str())
-            != (crate::profiles::SERVICE, crate::profiles::LOOKUP)
-        {
-            return None;
-        }
-        let mut fields = crate::frame::Reader::new(&self.payload);
-        fields.text("player").ok().map(str::to_owned)
-    }
-}
-
-/// What the test replies to a request with, as a service of the platform's would: its kind, and its
-/// payload, fields in the ABI's encodings, written for the replies the SDK reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reply {
-    kind: String,
-    payload: Vec<u8>,
-}
-
-impl Reply {
-    /// A reply of `kind` whose payload is `payload`, as the runtime's ABI writes fields: for a
-    /// service the SDK has no reply here for.
-    pub fn new(kind: &str, payload: Vec<u8>) -> Reply {
-        Reply {
-            kind: kind.to_owned(),
-            payload,
-        }
-    }
-
-    /// No reply now, for `reason`: the one reply every service may give.
-    pub fn unavailable(reason: &str) -> Reply {
-        let payload = crate::frame::Payload::default().text(reason).into_bytes();
-        Reply::new(crate::profiles::UNAVAILABLE, payload)
-    }
-
-    /// A profile's lookup answered with `profile`, written as its JSON document, which the actor's
-    /// `on_profile` reads as a [`Profile`]: one [`profile`] made, or any other `Serialize`, such as
-    /// `serde_json::json!({ "handle": "ada" })`, for a document a `Profile` would not write.
-    #[track_caller]
-    pub fn found(profile: &impl Serialize) -> Reply {
-        let document = serde_json::to_vec(profile)
-            .unwrap_or_else(|error| panic!("jamfox::test: the profile is not JSON: {error}"));
-        let payload = crate::frame::Payload::default()
-            .bytes(&document)
-            .into_bytes();
-        Reply::new(crate::profiles::FOUND, payload)
-    }
-
-    /// A profile's lookup answered that there is no such player.
-    pub fn not_found() -> Reply {
-        Reply::new(crate::profiles::NOT_FOUND, Vec::new())
-    }
-}
-
 /// What the runtime and this SDK disagreeing about the ABI is told as.
 const DISAGREE: &str =
     "the runtime and this SDK disagree about the ABI, so rebuild the test against this runtime";
@@ -627,23 +580,16 @@ mod tests {
         assert_eq!(super::store().get::<u32>("scores", "ada"), Ok(Some(3)));
     }
 
-    /// A profile a test makes is answered as the document the platform would send, which the
-    /// actor reads back as that same profile, any handle included.
+    /// A profile a test makes is the profile a player connected with it arrives as at the actor,
+    /// any handle included.
     #[test]
     fn a_profile_a_test_makes_reaches_the_actor_as_itself() {
-        use super::{Reply, profile};
-
         for handle in ["ada-l", "Not A Handle!"] {
-            let made = profile(handle);
-            let reply = Reply::found(&made);
-            assert_eq!(
-                reply,
-                Reply::found(&serde_json::json!({ "handle": handle }))
-            );
-            assert_eq!(
-                crate::profiles::reply(&reply.kind, &reply.payload),
-                Ok(made)
-            );
+            let made = super::profile(handle);
+            let document = serde_json::to_vec(&serde_json::json!({ "profile": made })).unwrap();
+            let id = crate::PlayerId::new("alice".to_owned()).unwrap();
+            let player = crate::player::player(id, &document).unwrap();
+            assert_eq!(player.profile, made);
         }
     }
 

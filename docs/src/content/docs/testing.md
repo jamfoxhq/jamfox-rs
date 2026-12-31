@@ -1,12 +1,12 @@
 ---
 title: Testing
-description: The whole of jamfox::test - World, WorldActor, Player, Message, Replies, Undelivered, advance, allow_crashes and Crash, requests, reply, Request and Reply, store, assets and encoded_size - with the rule that messages between actors need the clock to move, and worked tests of a command, a player's latest view, a refusal, a command the game cannot read, a restart, a timer, two actor types, a crash and a profile.
+description: The whole of jamfox::test - World, WorldActor, Player, Message, Replies, Undelivered, advance, allow_crashes and Crash, profile, store, assets and encoded_size - with the rule that messages between actors need the clock to move, and worked tests of a command, a player's latest view, a refusal, a command the game cannot read, a restart, a timer, two actor types, a crash and a handle.
 ---
 
 `jamfox test` runs a game's tests in the sandbox its actors run in. What it builds and runs, the
 sandbox's rules, fuel and filters are in [Testing a game](https://docs.jamfox.com/guides/testing/).
 This page is the test API, `jamfox::test`: a test makes a world of the game's actors, played as
-Jamfox plays them, and acts as its players and as the platform.
+Jamfox plays them, and acts as its players, saying who each is as the platform would.
 
 Everything in `jamfox::test` but `encoded_size` works only under `jamfox test`, and panics in a
 test run any other way, saying so. `jamfox build` refuses an actor that calls it.
@@ -32,7 +32,9 @@ crate, `use super::*;` gives the test the actor's own types instead.
 | `World::new() -> World`                              | a fresh world of the game's actors, with nothing in it                |
 | `world.actor(type, key) -> WorldActor`               | names one actor of the world; makes nothing                           |
 | `actor.connect(player) -> Player`                    | connects a player, as a page opens a stub; the actor hears them arrive |
+| `actor.connect_as(player, &profile) -> Player`       | connects a player with that profile                                   |
 | `actor.try_connect(player) -> Result<Player, Undelivered>` | the same, answering why the world turned them away              |
+| `actor.try_connect_as(player, &profile)`             | `connect_as`, answering why the world turned them away                |
 | `actor.evict()`                                      | stops the actor's instance; the next event starts a new one           |
 | `player.send(&command) -> Result<Replies, Undelivered>` | sends a command as the player's page would                         |
 | `player.received() -> Vec<Message>`                  | the messages the player was sent since the last read                  |
@@ -41,9 +43,7 @@ crate, `use super::*;` gives the test the actor's own types instead.
 | `replies.refusal::<T>()`                             | the game's refusal of the command, if it refused it                   |
 | `advance(duration)`                                  | moves the test's clock forward, running what comes due on the way     |
 | `allow_crashes(\|\| …) -> (R, Vec<Crash>)`           | runs calls in which a crash fails nothing, and lists the crashes      |
-| `requests() -> Vec<Request>`                         | what the actors asked the platform, waiting for answers               |
-| `reply(&request, Reply)`                             | answers a request as the platform would                               |
-| `profile(handle) -> Profile`                         | a player's profile, for `Reply::found`                                |
+| `profile(handle) -> Profile`                         | a player's profile, for `connect_as`                                  |
 | `store() -> Store`                                   | a store of the test's own, for code that takes a `Store`              |
 | `assets(type)`                                       | mounts an actor type's assets at the test's `/`                       |
 | `encoded_size(&value) -> usize`                      | how many bytes a value takes in the store                             |
@@ -75,7 +75,9 @@ each.
 
 ```rust ignore
 pub fn connect(&self, player: &str) -> Player;
+pub fn connect_as(&self, player: &str, profile: &Profile) -> Player;
 pub fn try_connect(&self, player: &str) -> Result<Player, Undelivered>;
+pub fn try_connect_as(&self, player: &str, profile: &Profile) -> Result<Player, Undelivered>;
 pub fn evict(&self);
 ```
 
@@ -89,6 +91,10 @@ that call, saying
 ([Players and views](/players/#playerid)). One player may connect to several actors, each `Player`
 a stub of its own. Connecting a player to an actor they are connected to already panics, saying so;
 `disconnect` first.
+
+The actor's `on_connect` is given who the player is: `connect_as` says their profile, and
+`connect` gives the one they are already connected to the world with, or, for a player connected
+to no actor of the world, the profile whose handle is their id ([Who a player is](#who-a-player-is)).
 
 `connect` panics if the world turns the player away; `try_connect` returns why instead. A test
 world turns no connect away, so `try_connect` returns `Ok` there; it is for code that
@@ -241,7 +247,7 @@ What needs the clock to move:
   `on_unhandled` when it does not run (below).
 
 What does not: a player's `send`, which answers once the actor has handled it; `connect` and what
-`on_connect` sends; `disconnect`; `reply` to a request; `evict`.
+`on_connect` sends; `disconnect`; `evict`.
 
 ## Letting messages arrive
 
@@ -311,39 +317,25 @@ test of how a game recovers from a crash advances the clock inside it.
 `#[should_panic]` tests never run under `jamfox test`: check a `Result`, a refusal or a crash
 instead ([Testing a game](https://docs.jamfox.com/guides/testing/#running-the-tests)).
 
-## Answering the platform
+## Who a player is
 
 ```rust ignore
-pub fn requests() -> Vec<Request>;
-pub fn reply(request: &Request, reply: Reply);
 pub fn profile(handle: &str) -> Profile;
 ```
 
-The test is the platform. What the actors ask it, such as `ctx.ask_profile`, waits in `requests()`,
-which returns every request sent since the test last asked, until the test answers each with
-`reply`. The actor's handler for the answer, such as `on_profile`, runs before `reply` returns.
+A player connects with a profile, as on Jamfox, and the actor's `on_connect` and `ctx.players()`
+give it ([Players and views: Player](/players/#player)). `actor.connect_as("alice", &profile("ada-l"))`
+connects `alice` with the handle `ada-l`. `jamfox::test::profile(handle)` makes the `jamfox::Profile`
+to connect with, the one way a test makes one. Its fields are Rust's, so a misspelt one fails to
+compile. A field `Profile` gains later takes its default there, and gets a method of its own to set
+it. The platform guarantees a handle's shape ([Players and views: Profile](/players/#profile)); a
+test may give any.
 
-`Request` has public fields `actor` (the world and the actor that asked, `<world>/<type>.<key>`),
-`service` (`profiles` for a profile), `kind` (`Lookup`) and `payload` (its raw fields), and one
-method, `player()`, the player a profile's question asks about, or `None` for any other request.
-It is `#[non_exhaustive]`.
-
-`Reply` makes the answer:
-
-| Constructor                     | Answers                                                               |
-| ------------------------------- | --------------------------------------------------------------------- |
-| `Reply::found(&profile)`        | a profile: a `Profile` from `profile(handle)`, or any `Serialize`, written as the profile's JSON |
-| `Reply::not_found()`            | that there is no such player: `Err(ProfileError::NotFound)`           |
-| `Reply::unavailable(reason)`    | none now: `Err(ProfileError::Unavailable(reason))`                    |
-| `Reply::new(kind, payload)`     | a reply of any kind, its payload in the runtime's own encoding        |
-
-`jamfox::test::profile(handle)` makes the `jamfox::Profile` the actor will read, the one way a
-test makes one, and `Reply::found(&profile("ada"))` answers with it. Its fields are Rust's, so a
-misspelt one fails to compile. A field `Profile` gains later takes its default there, and gets a
-method of its own to set it. `Reply::found` also takes JSON, such as
-`&serde_json::json!({ "handle": "ada" })`, for a document a `Profile` would not write: one without
-a `handle` reaches the actor as `Unavailable`. The platform guarantees a handle's shape
-([Asking the platform](/platform/#profile)); a test may give any.
+The profile belongs to the player's connection to the world, as a page's does: it is the one they
+arrive with at every actor of the world they connect to next with `connect`, until a later
+`connect_as` names another. An actor they are connected to already keeps the profile it was given
+until they connect to it again. Once they have disconnected from every actor of the world, nothing
+of it is left, and `connect` gives the profile whose handle is their id again.
 
 ## store, assets and encoded_size
 
@@ -405,7 +397,8 @@ The tests below drive this actor type, `counter`, one actor that every player sh
 use std::time::Duration;
 
 use jamfox::{
-    Actor, Ctx, Error, Main, Next, Pending, PlayerId, Refusal, Setup, Snapshot, Timer, within,
+    Actor, Ctx, Error, Main, Next, Pending, Player, PlayerId, Refusal, Setup, Snapshot, Timer,
+    within,
 };
 use serde::{Deserialize, Serialize};
 
@@ -448,8 +441,8 @@ impl Actor for Count {
         Ok(Count::default())
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
-        ctx.send(&player, Value { value: self.value }).expect("a number is never too big");
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
+        ctx.send(&player.id, Value { value: self.value }).expect("a number is never too big");
     }
 
     fn on_command(state: Pending<'_, Self>, _: PlayerId, command: Command) -> Result<(), Refusal> {
@@ -802,35 +795,39 @@ fn a_note_too_long_to_save_is_dropped_and_the_counter_carries_on() {
 }
 ```
 
-## Answering a profile
+## A handle
 
-This drives the room on [Asking the platform](/platform/#keeping-handles-in-state), which asks for
-each arriving player's handle and sends everyone the names.
+This drives the room on [Players and views: Showing handles](/players/#showing-handles), which
+sends everyone the handles of who is here as each player arrives and leaves.
 
 ```rust no_run test_harness
-use jamfox::test::{Reply, World, profile, reply, requests};
+use jamfox::test::{World, profile};
 use serde_json::json;
 
 #[test]
-fn a_players_handle_replaces_their_id() {
+fn everyone_is_shown_by_their_handle() {
     let world = World::new();
-    let ada = world.actor("room", "main").connect("ada");
-    assert_eq!(ada.received()[0].read::<serde_json::Value>(), json!({ "names": { "ada": "ada" } }));
+    let room = world.actor("room", "main");
+    let alice = room.connect_as("alice", &profile("ada-l"));
+    assert_eq!(alice.received()[0].read::<serde_json::Value>(), json!({ "names": { "alice": "ada-l" } }));
 
-    let asked = requests();
-    assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].player().as_deref(), Some("ada"));
-    reply(&asked[0], Reply::found(&profile("ada-l")));
+    // Connected by id alone, bob's handle is his id.
+    let bob = room.connect("bob");
+    let names = json!({ "names": { "alice": "ada-l", "bob": "bob" } });
+    assert_eq!(alice.received()[0].read::<serde_json::Value>(), names);
+    assert_eq!(bob.received()[0].read::<serde_json::Value>(), names);
 
-    // on_profile ran before reply returned.
-    assert_eq!(ada.received()[0].read::<serde_json::Value>(), json!({ "names": { "ada": "ada-l" } }));
+    // A new instance knows them both, with their handles, with nothing kept.
+    room.evict();
+    bob.disconnect();
+    assert_eq!(alice.received()[0].read::<serde_json::Value>(), json!({ "names": { "alice": "ada-l" } }));
 }
 ```
 
 ## What a test cannot do
 
-- **Send an actor a message as another actor.** A test acts as players and as the platform only:
-  it reaches an actor by commands, connects and disconnects, the clock and answers to requests. To
+- **Send an actor a message as another actor.** A test acts as players only: it reaches an actor
+  by commands, connects and disconnects, and the clock. To
   test what an actor does with a message, drive the actor that sends it.
 - **Read an actor's store or state.** A test sees what the actor sends its players. `store()` is the
   test's own store, not an actor's.

@@ -1,5 +1,7 @@
 // map/src/main.rs
-use jamfox::{Actor, Ctx, Error, Main, Manual, Pending, PlayerId, Refusal, Setup, Store, within};
+use jamfox::{
+    Actor, Ctx, Error, Main, Manual, Pending, Player, PlayerId, Refusal, Setup, Store, within,
+};
 use serde::{Deserialize, Serialize};
 
 jamfox::actor_types! { Map = "map": jamfox::Nothing, key Main; }
@@ -92,11 +94,11 @@ impl Actor for Bitmap {
         Bitmap::load(setup.store())
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
         let map = Bits {
             bits: self.bits.clone(),
         };
-        ctx.send(&player, map)
+        ctx.send(&player.id, map)
             .expect("7,209 bytes is within a message's 64 KiB");
     }
 

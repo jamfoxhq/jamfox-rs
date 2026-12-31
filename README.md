@@ -20,7 +20,7 @@ serde = { version = "1", features = ["derive"] }
 A counter that every player shares: a player sends `Increment`, and everyone is told the new value.
 
 ```rust
-use jamfox::{Actor, Ctx, Error, Main, Pending, PlayerId, Refusal, Setup, Snapshot};
+use jamfox::{Actor, Ctx, Error, Main, Pending, Player, PlayerId, Refusal, Setup, Snapshot};
 use serde::{Deserialize, Serialize};
 
 // The actor type "counter", with one actor, counter.main. Other actors send it nothing.
@@ -53,8 +53,8 @@ impl Actor for Count {
         Ok(Count::default())
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
-        ctx.send(&player, Value { value: self.value })
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
+        ctx.send(&player.id, Value { value: self.value })
             .expect("a number is never too big to send");
     }
 

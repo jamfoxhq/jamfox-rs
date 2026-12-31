@@ -1,0 +1,17 @@
+# A game made for the SDK's own tests, which `jamfox test tests/players` runs: rooms that tell each
+# player who they connected as and say who the actor took to be here when its instance started, so
+# that the tests can read the profile a player arrives with, and keeps across evictions, which only
+# the runtime can show.
+[workspace]
+resolver = "3"
+members = ["room"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace.dependencies]
+jamfox = { path = "../.." }
+serde = { version = "1.0.229", features = ["derive"] }

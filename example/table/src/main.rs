@@ -1,9 +1,9 @@
-//! The example's table, `table.<number>`: the lobby tells it who opened it, and it tells
-//! whoever connects its number and who that was. A player's `Close` tells the lobby and ends the
+//! The example's table, `table.<number>`: the lobby tells it who opened it, by their handle, and
+//! it tells whoever connects its number and who that was. A player's `Close` tells the lobby and ends the
 //! table, which closes every page's stub to it for good; whatever reaches its key after that makes
 //! a fresh table, which nobody has opened.
 
-use jamfox::{Actor, Ctx, Error, Main, Pending, PlayerId, Refusal, Setup, Snapshot, Stub};
+use jamfox::{Actor, Ctx, Error, Main, Pending, Player, PlayerId, Refusal, Setup, Snapshot, Stub};
 use serde::{Deserialize, Serialize};
 use tables_types::{Lobby, Table, TableCommand as Command, ToLobby, ToTable};
 
@@ -11,20 +11,21 @@ use tables_types::{Lobby, Table, TableCommand as Command, ToLobby, ToTable};
 #[derive(Serialize)]
 struct Welcome<'a> {
     key: u32,
-    opened_by: Option<&'a PlayerId>,
+    opened_by: Option<&'a str>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct TableGame {
     key: u32,
-    opened_by: Option<PlayerId>,
+    /// The handle of whoever opened it, as the lobby said it.
+    opened_by: Option<String>,
 }
 
 impl TableGame {
     fn welcome(&self) -> Welcome<'_> {
         Welcome {
             key: self.key,
-            opened_by: self.opened_by.as_ref(),
+            opened_by: self.opened_by.as_deref(),
         }
     }
 }
@@ -43,9 +44,9 @@ impl Actor for TableGame {
         })
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
-        ctx.send(&player, self.welcome())
-            .expect("a table's number and a player's id are well within a message's limits");
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
+        ctx.send(&player.id, self.welcome())
+            .expect("a table's number and a handle are well within a message's limits");
     }
 
     fn on_command(
@@ -74,9 +75,8 @@ impl Actor for TableGame {
             ToTable::Opened { by } => {
                 let (table, ctx) = state.accept();
                 table.opened_by = Some(by);
-                ctx.send_all(table.welcome()).expect(
-                    "a table's number and a player's id are well within a message's limits",
-                );
+                ctx.send_all(table.welcome())
+                    .expect("a table's number and a handle are well within a message's limits");
                 Ok(())
             }
         }

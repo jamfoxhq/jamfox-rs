@@ -1,10 +1,10 @@
 ---
 title: Ctx and Setup
-description: Everything a handler can do through Ctx - the clock, the players, sending, timers, the store, asking the platform and ending - grouped, with what Setup, the Ctx that start and resume get, can and cannot do, and how to write a helper that takes either.
+description: Everything a handler can do through Ctx - the clock, the players, sending, timers, the store and ending - grouped, with what Setup, the Ctx that start and resume get, can and cannot do, and how to write a helper that takes either.
 ---
 
 Every handler but `on_command` and `on_message` gets a `&mut Ctx`, which is how it acts. `start` and
-`resume` get a `&mut Setup`, a `Ctx` that cannot send or ask. `on_command` and `on_message` get a
+`resume` get a `&mut Setup`, a `Ctx` that cannot send. `on_command` and `on_message` get a
 [`Pending`](/commands/#pending), which hands over the `Ctx` once the handler accepts. Only the SDK
 makes any of them.
 
@@ -17,12 +17,11 @@ quantum crashes ([State: Commits](https://docs.jamfox.com/concepts/state/#commit
 | --------------------------------------------- | ----- | ------- | ---------------------------------------------- |
 | `now() -> SystemTime`                         | yes   | yes     | [The clock](/clock-and-randomness/#the-clock)  |
 | `event_time() -> SystemTime`                  | yes   | yes     | [The clock](/clock-and-randomness/#the-clock)  |
-| `players() -> Vec<PlayerId>`                  | yes   | yes     | [Players](/players/#who-is-here)               |
+| `players() -> Vec<Player>`                    | yes   | yes     | [Players](/players/#who-is-here)               |
 | `send(&player, message)`                      | yes   | no      | [Players](/players/#sending-to-players)        |
 | `send_all(message)`                           | yes   | no      | [Players](/players/#sending-to-players)        |
 | `send_to(&stub, message)`                     | yes   | no      | [Messages](/messages/#sending)                 |
 | `send_to_with(&stub, message, meta)`          | yes   | no      | [Messages](/messages/#sending)                 |
-| `ask_profile(&player)`                        | yes   | no      | [Asking the platform](/platform/)              |
 | `set_timer(name, at)`                         | yes   | yes     | [Timers](/timers/#setting-and-cancelling)      |
 | `cancel_timer(name) -> bool`                  | yes   | yes     | [Timers](/timers/#setting-and-cancelling)      |
 | `set_repeating_timer(name, period)`           | yes   | yes     | [Timers](/timers/#repeating)                   |
@@ -39,7 +38,7 @@ message that cannot be sent is not sent, and the game decides what to do instead
 ## Why Setup cannot send
 
 `start` and `resume` run whenever Jamfox makes an instance, which players must not notice. So
-`Setup` has no `send`, `send_all`, `send_to`, `send_to_with` or `ask_profile`, and calling one is a
+`Setup` has no `send`, `send_all`, `send_to` or `send_to_with`, and calling one is a
 compile error. Send what a new state needs to say from a handler instead, such as `on_connect`.
 
 ## The types

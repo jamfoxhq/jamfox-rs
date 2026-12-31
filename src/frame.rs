@@ -15,37 +15,36 @@
 //!
 //! An address is a realm, a slash and a name, split at the first slash: `player/<id>` is a player,
 //! and `jamfox/<service>` one of the runtime's services. `kind` is the word the recipient routes
-//! on. `meta` is bytes a reply carries back as they were: the SDK asks about a player with the
-//! player's id in it, which a request's meta, at most 256 bytes, always has room for. `payload` is the message itself. A
-//! player's is MessagePack, which the runtime carries and never reads; a service's is fields in the
+//! on. `meta` is bytes a reply or a notice carries back as they were. `payload` is the message
+//! itself. A player's is MessagePack, which the runtime carries and never reads; a service's is fields in the
 //! encodings above, back to back, which [`Reader`] reads and [`Payload`] writes. A reader reads
 //! the fields it knows and passes over whatever follows them, which is a field appended by a
 //! runtime newer than this build, as the `jamfox:v0` contract's rules of compatibility allow. A peer is an address: the SDK knows a player's, and passes over any other's.
 //! The services this build speaks with, and what each carries:
 //!
 //! ```text
-//! jamfox/stubs     sends  Start: list(peers) [text(self)]  Connect: text(peer)
-//!                       Disconnect: text(peer)
+//! jamfox/stubs   sends  Start: list(peer [bytes(document)]) [text(self)]
+//!                       Connect: text(peer) [bytes(document)]   Disconnect: text(peer)
 //!                       Undelivered: text(to) text(why) [text(kind)] [bytes(detail)]
-//! jamfox/timers    takes  Set: text(name) u64(at)  Cancel: text(name)
+//! jamfox/timers  takes  Set: text(name) u64(at)  Cancel: text(name)
 //!                sends  Fired: text(name) u64(set_for)
-//! jamfox/actor     takes  End   Answer: u64(frame) text(outcome) bytes(bytes)
-//! jamfox/profiles  takes  Lookup: text(player)
-//!                sends  Found: bytes(document)   NotFound   Unavailable: text(reason)
+//! jamfox/actor   takes  End   Answer: u64(frame) text(outcome) bytes(bytes)
 //! ```
 //!
-//! A field in square brackets was appended during `v0`, so a runtime from before then leaves it
-//! out, and it is read with [`Reader::appended_text`] or [`Reader::appended_bytes`].
+//! A field in square brackets was appended during `v0`, so it may be left out, and it is read with
+//! [`Reader::appended_text`] or [`Reader::appended_bytes`]. A player's document, in a `Start`'s
+//! entry and in a `Connect`, is the JSON the platform says of them ([`Player`]); the runtime
+//! carries it without reading it, and leaves it out only for a peer it was given none for.
 //!
 //! The rest of the SDK speaks in [`Message`]s and [`Out`]s, and never sees a length or a buffer.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::PlayerId;
-use crate::player::ID_LIMIT;
+use crate::player::{self, ID_LIMIT};
 use crate::region::{Buffers, Region};
 use crate::sys;
+use crate::{Player, PlayerId};
 
 /// The end of every complaint about something the runtime handed over that this build cannot have
 /// asked for.
@@ -89,6 +88,10 @@ pub(crate) const SET: &str = "Set";
 pub(crate) const CANCEL: &str = "Cancel";
 pub(crate) const FIRED: &str = "Fired";
 
+/// The reply a runtime's service gives a request of a kind it does not know, `text(reason)`: from
+/// `jamfox/actor`, what a runtime from before [`ANSWER`] answers one with.
+pub(crate) const UNAVAILABLE: &str = "Unavailable";
+
 /// The outcome of a frame the game's own code refused, its bytes the reason in the SDK's encoding;
 /// and the `why` of an `Undelivered` for one of the actor's messages that its receiver refused.
 pub(crate) const REFUSED: &str = "Refused";
@@ -106,18 +109,19 @@ pub(crate) const FAILED: &str = "Failed";
 // any.
 pub const META_LIMIT: usize = 256;
 
-// A lookup is a request that carries the player's id as its meta, so no id may be longer than a
-// request's meta.
-const _: () = assert!(ID_LIMIT <= META_LIMIT);
-
 /// The `Start` from `jamfox/stubs`: the first message an instance is handed, before any other.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Start {
     /// The instant the instance's clock starts at.
     pub(crate) at: SystemTime,
-    /// The players the actor has been told are here, as its store records them: what is still
-    /// queued behind the start has still to be told.
-    pub(crate) players: BTreeSet<PlayerId>,
+    /// The players the actor has been told are here, as its store records them, each as their
+    /// latest connect said: what is still queued behind the start has still to be told.
+    pub(crate) players: BTreeMap<PlayerId, Player>,
+    /// Why each player the list names who is left out of `players` was: their entry carried no
+    /// document, or one that does not read. Said on stderr, as a `Connect` that does not read is,
+    /// and the rest of the start is read, since one such entry failing every start of the actor
+    /// would leave it unable to hear the `Connect` that mends it.
+    pub(crate) left_out: Vec<String>,
     /// The actor's own address, `actor/<type>.<key>`, or empty from a runtime that names none.
     pub(crate) me: String,
 }
@@ -480,11 +484,12 @@ impl Start {
         }
         let mut fields = Reader::new(&first.payload);
         let unreadable = |why: String| format!("the runtime's Start could not be read: {why}");
-        let players = fields.peers().map_err(unreadable)?;
+        let (players, left_out) = fields.peers().map_err(unreadable)?;
         let me = fields.appended_text("address").map_err(unreadable)?;
         Ok(Start {
             at: first.at,
             players,
+            left_out,
             me: me.unwrap_or_default().to_owned(),
         })
     }
@@ -572,16 +577,40 @@ impl<'b> Reader<'b> {
         Ok(Some(player))
     }
 
-    /// The peers list, of which the players are kept. A count bigger than the bytes left could hold
-    /// runs out of bytes, and is cut short, before it has set aside anything for peers that are not
-    /// there.
-    pub(crate) fn peers(&mut self) -> Result<BTreeSet<PlayerId>, String> {
+    /// The player `id`, as the document that follows their peer, `[bytes(document)]`, says they
+    /// are; or why not, when there is no document or it does not read. What follows the document
+    /// is passed over.
+    pub(crate) fn document(&mut self, id: PlayerId) -> Result<Player, String> {
+        let Some(document) = self.appended_bytes("document")? else {
+            return Err(format!("it carries no document for player/{id}"));
+        };
+        player::player(id, document)
+    }
+
+    /// The peers list, of which the players are kept, and why each player whose entry does not
+    /// read as one, for want of a document that reads, was left out. A count bigger than the bytes
+    /// left could hold runs out of bytes, and is cut short, before it has set aside anything for
+    /// peers that are not there; an entry whose peer does not read fails the whole list, since
+    /// nothing says whom it was for.
+    pub(crate) fn peers(&mut self) -> Result<(BTreeMap<PlayerId, Player>, Vec<String>), String> {
         let count = u32::from_le_bytes(self.array("peers list")?);
-        let mut players = BTreeSet::new();
+        let mut players = BTreeMap::new();
+        let mut left_out = Vec::new();
         for _ in 0..count {
-            players.extend(self.entry("peers list")?.peer("peers list")?);
+            let mut entry = self.entry("peers list")?;
+            let Some(id) = entry.peer("peers list")? else {
+                continue;
+            };
+            match entry.document(id) {
+                Ok(player) => {
+                    players.insert(player.id.clone(), player);
+                }
+                Err(why) => left_out.push(format!(
+                    "the Start from jamfox/stubs left a player out: {why}"
+                )),
+            }
         }
-        Ok(players)
+        Ok((players, left_out))
     }
 
     /// A list's entry, `bytes` holding the entry's fields, to be read from the front: what follows
@@ -608,8 +637,7 @@ impl Payload {
         self
     }
 
-    /// Bytes as a field: a refusal's reason, and a profile's document, which the runtime writes so
-    /// and the SDK writes so only as a test plays the platform (`jamfox::test::Reply::found`).
+    /// Bytes as a field, its length ahead of it: an answer's bytes, and a held timer's change.
     pub(crate) fn bytes(mut self, bytes: &[u8]) -> Payload {
         put(&mut self.bytes, bytes);
         self
@@ -708,13 +736,42 @@ mod tests {
         message("jamfox/timers", "Fired", at, b"", &payload)
     }
 
-    /// A `Start` listing `peers`, each an address, as the runtime writes it.
+    /// A `Start` listing `peers`, each an address, as the runtime writes it, a player's with the
+    /// document whose handle is their id.
     fn start(at: u64, peers: &[&str]) -> Message {
-        let mut list = (peers.len() as u32).to_le_bytes().to_vec();
-        for peer in peers {
-            put(&mut list, &Payload::default().text(peer).into_bytes());
+        let entries: Vec<Vec<u8>> = peers
+            .iter()
+            .map(|peer| {
+                let entry = Payload::default().text(peer);
+                match peer.strip_prefix("player/") {
+                    Some(id) => entry.bytes(&document(id)),
+                    None => entry,
+                }
+                .into_bytes()
+            })
+            .collect();
+        listing(at, &entries)
+    }
+
+    /// A `Start` whose peers list holds `entries`, each an entry's fields.
+    fn listing(at: u64, entries: &[Vec<u8>]) -> Message {
+        let mut list = (entries.len() as u32).to_le_bytes().to_vec();
+        for entry in entries {
+            put(&mut list, entry);
         }
         Message::decode(&message("jamfox/stubs", "Start", at, b"", &list)).unwrap()
+    }
+
+    /// The document of a player whose handle is `handle`, as the platform writes it.
+    fn document(handle: &str) -> Vec<u8> {
+        format!(r#"{{"profile":{{"handle":"{handle}"}}}}"#).into_bytes()
+    }
+
+    /// The players a start lists, by id, each a player whose handle is their id.
+    fn listed(ids: &[&str]) -> BTreeMap<PlayerId, Player> {
+        ids.iter()
+            .map(|id| (player(id), crate::player::named(id)))
+            .collect()
     }
 
     /// A body with its frame's length in front.
@@ -765,28 +822,80 @@ mod tests {
 
     #[test]
     fn the_start_is_the_first_message_and_reads_as_its_players() {
-        // The peers list: a u32 count, then each peer an entry holding its address as text, of
-        // which the players are kept and any other realm's peer passed over. Bytes after the
-        // address in an entry are a field a newer runtime appended, passed over too.
+        // The peers list: a u32 count, then each peer an entry holding its address as text and,
+        // for a player, their document as bytes, of which the players are kept and any other
+        // realm's peer passed over, with whatever follows it. Bytes after the document in an entry
+        // are a field a newer runtime appended, passed over too.
         #[rustfmt::skip]
         let list = [
             &[3, 0, 0, 0][..],
-            &[16, 0, 0, 0], &[12, 0, 0, 0], b"player/alice",
-            &[15, 0, 0, 0], &[11, 0, 0, 0], b"actor/lobby",
-            &[16, 0, 0, 0], &[10, 0, 0, 0], b"player/bob", &[0xAA, 0xBB],
+            &[48, 0, 0, 0], &[12, 0, 0, 0], b"player/alice",
+                &[28, 0, 0, 0], br#"{"profile":{"handle":"ada"}}"#,
+            &[17, 0, 0, 0], &[11, 0, 0, 0], b"actor/lobby", &[0xAA, 0xBB],
+            &[48, 0, 0, 0], &[10, 0, 0, 0], b"player/bob",
+                &[28, 0, 0, 0], br#"{"profile":{"handle":"bo1"}}"#, &[0xAA, 0xBB],
         ].concat();
         let first = Message::decode(&message("jamfox/stubs", "Start", 5, b"", &list)).unwrap();
+        let mut ada = crate::player::named("alice");
+        ada.profile.handle = "ada".to_owned();
+        let mut bo = crate::player::named("bob");
+        bo.profile.handle = "bo1".to_owned();
         assert_eq!(
             Start::read(&first),
             Ok(Start {
                 at: time(5),
-                players: [player("alice"), player("bob")].into(),
+                players: [(player("alice"), ada), (player("bob"), bo)].into(),
+                left_out: Vec::new(),
                 me: String::new(),
             })
         );
         assert_eq!(
             Start::read(&start(6, &[])).unwrap().players,
-            BTreeSet::new()
+            BTreeMap::new()
+        );
+    }
+
+    /// A player whose entry carries no document, or one that does not read, is left out of the
+    /// start's players, saying why, and the entries after it are read: one such entry failing
+    /// every start of the actor would keep it from ever hearing the connect that mends it.
+    #[test]
+    fn a_player_whose_document_does_not_read_is_left_out_of_the_start_and_the_rest_are_read() {
+        let entry = |peer: &str, document: Option<&[u8]>| {
+            let entry = Payload::default().text(peer);
+            match document {
+                Some(document) => entry.bytes(document),
+                None => entry,
+            }
+            .into_bytes()
+        };
+        let cut = [
+            Payload::default().text("player/dan").into_bytes(),
+            vec![9, 0, 0, 0, b'{'],
+        ]
+        .concat();
+        let first = listing(
+            1,
+            &[
+                entry("player/alice", Some(&document("alice"))),
+                entry("player/bob", None),
+                entry("player/carol", Some(b"{}")),
+                cut,
+                entry("player/eve", Some(&document("eve"))),
+            ],
+        );
+
+        let read = Start::read(&first).unwrap();
+
+        assert_eq!(read.players, listed(&["alice", "eve"]));
+        assert_eq!(
+            read.left_out,
+            [
+                "the Start from jamfox/stubs left a player out: it carries no document for \
+                 player/bob",
+                "the Start from jamfox/stubs left a player out: the document of player/carol does \
+                 not read: missing field `profile` at line 1 column 2",
+                "the Start from jamfox/stubs left a player out: its document is cut short",
+            ]
         );
     }
 
@@ -998,8 +1107,8 @@ mod tests {
     /// What `act` writes into the outbox of a handler's `Ctx`, with al and bo connected.
     fn written(act: impl FnOnce(&mut Ctx)) -> Vec<u8> {
         let mut ctx: Ctx = Ctx::unattached();
-        ctx.connected(player("al"));
-        ctx.connected(player("bo"));
+        ctx.connected(crate::player::named("al"));
+        ctx.connected(crate::player::named("bo"));
         act(&mut ctx);
         ctx.written()
     }
@@ -1068,16 +1177,6 @@ mod tests {
             &[6, 0, 0, 0], b"Cancel",
             &[0, 0, 0, 0],
             &[5, 0, 0, 0], &[1, 0, 0, 0], b"t",
-        ].concat());
-        // A lookup carries the player's id twice: as its meta, which the reply carries back to
-        // say whom it is about, and as its payload, which the platform reads.
-        #[rustfmt::skip]
-        assert_eq!(written(|ctx| ctx.ask_profile(&player("al"))), [
-            &[0x35, 0, 0, 0][..],
-            &[1, 0, 0, 0], &[19, 0, 0, 0], &[15, 0, 0, 0], b"jamfox/profiles",
-            &[6, 0, 0, 0], b"Lookup",
-            &[2, 0, 0, 0], b"al",
-            &[6, 0, 0, 0], &[2, 0, 0, 0], b"al",
         ].concat());
     }
 

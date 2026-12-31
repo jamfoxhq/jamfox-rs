@@ -68,7 +68,7 @@ Its `src/main.rs` holds:
 A counter that every player shares. A player sends `Increment`, and everyone is told the new value.
 
 ```rust no_run
-use jamfox::{Actor, Ctx, Error, Main, Pending, PlayerId, Refusal, Setup, Snapshot};
+use jamfox::{Actor, Ctx, Error, Main, Pending, Player, PlayerId, Refusal, Setup, Snapshot};
 use serde::{Deserialize, Serialize};
 
 // The actor type "counter", with one actor, counter.main. Other actors send it nothing.
@@ -101,8 +101,8 @@ impl Actor for Count {
         Ok(Count::default())
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
-        ctx.send(&player, Value { value: self.value })
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
+        ctx.send(&player.id, Value { value: self.value })
             .expect("a number is never too big to send");
     }
 
@@ -164,8 +164,8 @@ game's own.
 - [Ctx and Setup](/ctx/): everything a handler can do, and what `start` and `resume` can.
 - [Commands and refusals](/commands/): the `Command` enum, how commands and messages are encoded,
   `Pending`, refusing and checking.
-- [Players and views](/players/): `PlayerId`, sending to one player or to everyone, and a view for
-  each player.
+- [Players and views](/players/): `PlayerId`, `Player` and the `Profile` a player connects with,
+  showing handles, sending to one player or to everyone, and a view for each player.
 - [State and the store](/state/): `Snapshot` and `Manual`, the store's API, and what survives a new
   instance.
 - [Actor types and keys](/actor-types/): `actor_types!`, key types, and a game of several actor
@@ -176,7 +176,6 @@ game's own.
   made.
 - [Timers](/timers/): setting, cancelling and repeating timers, and long work in parts.
 - [The clock and randomness](/clock-and-randomness/): what the clock reads, and random numbers.
-- [Asking the platform](/platform/): players' profiles.
 - [Testing](/testing/): the whole of `jamfox::test`, with a worked test for each common case.
 - [Errors](/errors/): `Error`, `Decline`, `Refusal`, `Misuse`, and the SDK's own crashes.
 - [Recipes](/recipes/): patterns games have needed.

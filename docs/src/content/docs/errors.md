@@ -1,6 +1,6 @@
 ---
 title: Errors
-description: Every error type of the SDK - Error, Decline, Refusal, Misuse with each of its variants and the call that returns it, Unhandled, ProfileError and Undelivered - and the crashes and failed starts the SDK causes itself, with the lines it writes to stderr.
+description: Every error type of the SDK - Error, Decline, Refusal, Misuse with each of its variants and the call that returns it, Unhandled and Undelivered - and the crashes and failed starts the SDK causes itself, with the lines it writes to stderr.
 ---
 
 | Type                  | What it is                                               | Where it arises                          |
@@ -11,7 +11,6 @@ description: Every error type of the SDK - Error, Decline, Refusal, Misuse with 
 | `Misuse`              | a call the game made that the SDK or runtime refused     | below                                    |
 | `Unhandled`           | why a message to another actor did not run               | [Messages](/messages/#when-a-message-does-not-run) |
 | `Reason`              | the receiver's reason in `Unhandled::Refused`            | [Messages](/messages/#when-a-message-does-not-run) |
-| `ProfileError`        | why there is no profile                                  | [Asking the platform](/platform/#profileerror) |
 | `test::Undelivered`   | why a test's command did not run or never got through    | [Testing](/testing/#undelivered)         |
 
 ## Misuse
@@ -113,6 +112,8 @@ It fails every start when:
 The SDK's own lines on stderr begin `jamfox: `. They say why a start failed, why an actor ended at
 once, or that Jamfox handed over something this build cannot read, which the SDK passes over while
 it handles the rest of the batch; a line that advises rebuilding the game against the runtime means
-the SDK and the runtime disagree. A panic's message and its place reach stderr too. Under
+the SDK and the runtime disagree. A player's connect whose profile does not read is one of these:
+`on_connect` does not run for it, and a start leaves that player out of `ctx.players()`, saying so,
+and reads the rest. A panic's message and its place reach stderr too. Under
 `jamfox serve` and `jamfox test` each line is printed with the actor's name
 ([Running it locally: The log](https://docs.jamfox.com/guides/running-locally/#the-log)).

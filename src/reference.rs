@@ -23,7 +23,6 @@ pages! {
     EndingAnActor = "ending.md";
     Timers = "timers.md";
     TheClockAndRandomness = "clock-and-randomness.md";
-    AskingThePlatform = "platform.md";
     Testing = "testing.md";
     Errors = "errors.md";
     Recipes = "recipes.md";

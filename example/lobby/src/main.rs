@@ -1,12 +1,12 @@
 //! The example's lobby, `lobby.main`: a player's `Open` names a table by its number, and the lobby
-//! tells that table who opened it, which makes it if nothing has, and lists the open tables to
-//! everyone. A table that closes tells the lobby, which lists it no longer. Nothing lists a world's
+//! tells that table who opened it, by the handle the player connected with, which makes it if
+//! nothing has, and lists the open tables to everyone. A table that closes tells the lobby, which lists it no longer. Nothing lists a world's
 //! actors, so this list is the only one there is.
 
 use std::collections::BTreeSet;
 
 use jamfox::{
-    Actor, Ctx, Error, Main, Pending, PlayerId, Refusal, Setup, Snapshot, Stub, Unhandled,
+    Actor, Ctx, Error, Main, Pending, Player, PlayerId, Refusal, Setup, Snapshot, Stub, Unhandled,
 };
 use serde::{Deserialize, Serialize};
 use tables_types::{Lobby, Table, ToLobby, ToTable};
@@ -60,8 +60,8 @@ impl Actor for LobbyGame {
         Ok(LobbyGame::default())
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
-        self.list(ctx, Some(&player));
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
+        self.list(ctx, Some(&player.id));
     }
 
     fn on_command(
@@ -73,9 +73,15 @@ impl Actor for LobbyGame {
             Command::Open { table } => {
                 let (lobby, ctx) = state.accept();
                 let to = Table::new(table).expect("a number is always a key");
-                ctx.send_to(&to, ToTable::Opened { by: player }).expect(
-                    "a table's number and a player's id are well within a message's limits",
-                );
+                // A command comes over the sender's stub, so they are here, with the profile they
+                // last connected with; the id stands in should the actor ever not know them.
+                let by = ctx
+                    .players()
+                    .into_iter()
+                    .find(|here| here.id == player)
+                    .map_or_else(|| player.to_string(), |here| here.profile.handle);
+                ctx.send_to(&to, ToTable::Opened { by })
+                    .expect("a table's number and a handle are well within a message's limits");
                 lobby.tables.insert(table);
                 lobby.list(ctx, None);
                 Ok(())
@@ -117,7 +123,7 @@ fn main() {
 mod tests {
     use std::time::Duration;
 
-    use jamfox::test::{Undelivered, World};
+    use jamfox::test::{Undelivered, World, profile};
     use serde_json::{Value, json};
 
     use tables_types::TableCommand;
@@ -179,6 +185,31 @@ mod tests {
         assert_eq!(
             welcome.read::<Value>(),
             json!({ "key": 7, "opened_by": null })
+        );
+    }
+
+    /// The table says who opened it by the handle they connected to the lobby with, not by
+    /// their id.
+    #[test]
+    fn a_table_says_who_opened_it_by_their_handle() {
+        let world = World::new();
+        let alice = world
+            .actor("lobby", "main")
+            .connect_as("alice", &profile("ada-l"));
+        alice
+            .send(&Command::Open { table: 3 })
+            .expect("the lobby takes it");
+        jamfox::test::advance(Duration::from_millis(1));
+        let bob = world.actor("table", "3").connect("bob");
+
+        let welcome = bob
+            .received()
+            .into_iter()
+            .find(|message| message.kind() == "Welcome")
+            .expect("bob is welcomed");
+        assert_eq!(
+            welcome.read::<Value>(),
+            json!({ "key": 3, "opened_by": "ada-l" })
         );
     }
 

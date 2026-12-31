@@ -1,9 +1,10 @@
 ---
 title: Players and views
-description: PlayerId and every way to make, read and compare one; who is here with ctx.players(); sending a message to one player or to everyone, what a message's kind and payload are, and when a send is refused; and sending each player a view of their own to keep secrets.
+description: PlayerId and every way to make, read and compare one; Player and the Profile a player connects with, and showing their handles; who is here with ctx.players(); sending a message to one player or to everyone, what a message's kind and payload are, and when a send is refused; and sending each player a view of their own to keep secrets.
 ---
 
-An actor knows a player by a `PlayerId`, hears them arrive and leave, and sends them messages.
+An actor knows a player by a `PlayerId`, hears them arrive, with who they are, and leave, and sends
+them messages.
 [Players and pages](https://docs.jamfox.com/concepts/players-and-pages/) says what the platform does
 with each; this page is the SDK's API for it.
 
@@ -14,7 +15,7 @@ pub struct PlayerId(/* private */);
 ```
 
 A player's id: stable, opaque and never empty. It means nothing to a person: show their handle
-instead ([Asking the platform](/platform/)).
+instead ([Profile](#profile)).
 
 Two rules apply, and they differ:
 
@@ -35,9 +36,10 @@ command or a message, to test what the actor makes of one.
 
 Where one comes from:
 
-- **A handler's argument.** `on_command`, `on_connect`, `on_disconnect` and `on_profile` are given
-  the player, as the connection says. This is the only id that proves who sent a command.
-- **`ctx.players()`**, everyone connected.
+- **A handler's argument.** `on_command` and `on_disconnect` are given the player's id, and
+  `on_connect` the [`Player`](#player), whose `id` it is, as the connection says. This is the only
+  id that proves who sent a command.
+- **`ctx.players()`**, everyone connected, each a `Player` with its `id`.
 - **Text**, with `str::parse` or `PlayerId::try_from(String)`, which return
   `Misuse::NotAPlayerId` for an empty text or one longer than 64 bytes, and take any other. Use it
   to read back an id you stored as text, such as a row's key, and in tests to name a player.
@@ -79,13 +81,122 @@ fn main() -> Result<(), Misuse> {
 }
 ```
 
+## Player
+
+```rust ignore
+#[non_exhaustive]
+pub struct Player {
+    pub id: PlayerId,
+    pub profile: Profile,
+}
+```
+
+A connected player: their id, and the profile the platform gives with them as they connect.
+`on_connect` is given one, and `ctx.players()` lists everyone here as one apiece. It is `Clone`,
+`Debug` and `Eq`. It is `#[non_exhaustive]`: a later release may tell an actor more of a player,
+as a field of its own, so a game reads a `Player` and never makes one; a test connects a player
+with a profile of its choosing ([Testing: Who a player is](/testing/#who-a-player-is)).
+
+What it holds is as fresh as the player's latest connect. A player who is here and whose profile
+changes, because they changed their handle say, connects again: `on_connect` runs again with the
+new `Player`, and `ctx.players()` holds it from then on. A player who has left is told of again
+only when they come back, so a handle a game stored for a player who is not here is as old as
+their last connect.
+
+## Profile
+
+```rust ignore
+#[non_exhaustive]
+pub struct Profile {
+    pub handle: String,
+}
+```
+
+What a player shows of themselves. `handle` is the player's public name on Jamfox: 1 to 40 bytes of
+`a-z`, `0-9` and `-`, the first a letter or a digit. Show it where you would otherwise show their
+id. A game may rely on that shape, for instance to know a row holding a handle always fits.
+`Profile` is `#[non_exhaustive]`: the platform may say members this build does not know, which are
+ignored. It serializes as a map of its fields by name, `{"handle": "ada-l"}`. A test makes one with
+`jamfox::test::profile(handle)`, which takes any text.
+
+Under `jamfox serve`, a player's handle is their id unless `jamfox serve` is told another
+([Running it locally](https://docs.jamfox.com/guides/running-locally/)).
+
 ## Who is here
 
 `ctx.players()` is everyone the actor has been told is connected, as of the event being handled,
-sorted bytewise. In `on_connect` it already includes the newcomer, and in `on_disconnect` it no
-longer includes the leaver. In `start` and `resume` it is everyone the actor had been told of when
-the instance started; an actor's first start finds nobody. The record survives every new instance
+each a `Player`, sorted bytewise by id. In `on_connect` it already includes the newcomer, and in
+`on_disconnect` it no longer includes the leaver. In `start` and `resume` it is everyone the actor
+had been told of when the instance started, each with the profile they last connected with; an
+actor's first start finds nobody. The record survives every new instance, so an actor never needs
+to keep its players' profiles itself
 ([Players and pages: What an actor knows](https://docs.jamfox.com/concepts/players-and-pages/#what-an-actor-knows-about-a-player)).
+
+## Showing handles
+
+Everyone's handle, sent to everyone whenever someone arrives or leaves. The actor keeps nothing:
+`ctx.players()` already has every player's profile, in every instance.
+
+```rust no_run
+use std::collections::BTreeMap;
+
+use jamfox::{Actor, Ctx, Error, Main, Manual, Pending, Player, PlayerId, Refusal, Setup};
+use serde::{Deserialize, Serialize};
+
+jamfox::actor_types! { Room = "room": jamfox::Nothing, key Main; }
+
+#[derive(Deserialize)]
+enum Command {}
+
+/// Everyone's handle, by id, as each page shows it.
+#[derive(Serialize)]
+struct Names {
+    names: BTreeMap<PlayerId, String>,
+}
+
+struct Lounge;
+
+fn send_names(ctx: &mut Ctx) {
+    let names = ctx
+        .players()
+        .into_iter()
+        .map(|player| (player.id, player.profile.handle))
+        .collect();
+    if let Err(misuse) = ctx.send_all(Names { names }) {
+        eprintln!("the names were not sent: {misuse}");
+    }
+}
+
+impl Actor for Lounge {
+    type Command = Command;
+    type Type = Room;
+    type Persistence = Manual;
+
+    fn start(_: &mut Setup, _: Main) -> Result<Self, Error> {
+        Ok(Lounge)
+    }
+
+    fn on_command(_: Pending<'_, Self>, _: PlayerId, command: Command) -> Result<(), Refusal> {
+        match command {}
+    }
+
+    fn on_connect(&mut self, ctx: &mut Ctx, _player: &Player) {
+        send_names(ctx);
+    }
+
+    fn on_disconnect(&mut self, ctx: &mut Ctx, _player: PlayerId) {
+        send_names(ctx);
+    }
+}
+
+fn main() {
+    jamfox::run::<Lounge>()
+}
+```
+
+The names grow with the players, so a room of thousands sends something smaller
+([Sending to players](#sending-to-players)). [Testing: A handle](/testing/#a-handle) tests this
+room.
 
 ## Sending to players
 
@@ -123,7 +234,7 @@ use serde::Serialize;
 #[derive(Serialize)]
 struct Welcome {
     value: i64,
-    players: Vec<PlayerId>,
+    handles: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -132,9 +243,10 @@ struct Value {
 }
 
 fn welcome(ctx: &mut Ctx, player: &PlayerId, value: i64) {
-    // The list of players grows with the world, so the welcome may be too big to send: the
+    // The list of handles grows with the world, so the welcome may be too big to send: the
     // player is then sent the value alone, which never is.
-    if let Err(misuse) = ctx.send(player, Welcome { value, players: ctx.players() }) {
+    let handles = ctx.players().into_iter().map(|p| p.profile.handle).collect();
+    if let Err(misuse) = ctx.send(player, Welcome { value, handles }) {
         eprintln!("{misuse}");
         ctx.send(player, Value { value }).expect("a number is never too big");
     }
@@ -191,8 +303,8 @@ impl Table {
     /// Sends every connected player their own view: the whole of what their page shows.
     fn send_views(&self, ctx: &mut Ctx) {
         for player in ctx.players() {
-            if let Err(misuse) = ctx.send(&player, self.view_for(&player)) {
-                eprintln!("{player} was not sent their view: {misuse}");
+            if let Err(misuse) = ctx.send(&player.id, self.view_for(&player.id)) {
+                eprintln!("{} was not sent their view: {misuse}", player.id);
             }
         }
     }

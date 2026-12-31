@@ -5,12 +5,12 @@ use std::fmt::Display;
 
 use crate::frame::{
     ACTOR, ACTOR_SERVICE, CONNECT, Channel, DISCONNECT, FAILED, FIRED, JAMFOX, Message, PLAYER,
-    REBUILD, REFUSED, Reader, START, STUBS, TIMERS, UNDELIVERED,
+    REBUILD, REFUSED, Reader, START, STUBS, TIMERS, UNAVAILABLE, UNDELIVERED,
 };
 use crate::persistence::Keep;
 use crate::{
     Actor, ActorType, Ctx, Decline, Pending, PlayerId, Reason, Refusal, Setup, Stub, Timer,
-    Unhandled, command, profiles,
+    Unhandled, command,
 };
 
 /// Runs `A` for as long as the instance lives. `main` calls it and does nothing else.
@@ -38,6 +38,9 @@ pub fn run<A: Actor>() -> ! {
         fail_start(advice.replace("Command", "Message"));
     }
     let (channel, start) = Channel::open();
+    for why in &start.left_out {
+        disagree(why);
+    }
     if let Err(why) = own_type::<A>(&start.me) {
         fail_start(why);
     }
@@ -175,7 +178,6 @@ fn dispatch<A: Actor>(
         Some((ACTOR, _)) => from_actor(state, ctx, &message),
         Some((JAMFOX, STUBS)) => from_stubs(state, ctx, &message),
         Some((JAMFOX, TIMERS)) => from_timers(state, ctx, kept, &message),
-        Some((JAMFOX, profiles::SERVICE)) => from_profiles(state, ctx, &message),
         Some((JAMFOX, ACTOR_SERVICE)) => from_actor_service(&message),
         Some((JAMFOX, _)) => disagree(format_args!(
             "a message came from {:?}, a service this build takes nothing from",
@@ -261,7 +263,7 @@ fn answer_refusal(ctx: &mut Ctx, refusal: &Refusal, what: &str) {
 /// taken, so the actor crashes, saying to update the `jamfox` command, rather than carry on as if
 /// its answers had been heard. The answer that met the old runtime first was already taken.
 fn from_actor_service(message: &Message) {
-    if message.kind == crate::profiles::UNAVAILABLE {
+    if message.kind == UNAVAILABLE {
         eprintln!("jamfox: {OLD_RUNTIME}");
         std::process::abort();
     }
@@ -312,7 +314,10 @@ fn undelivered<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
 
 /// A message from `jamfox/stubs`: a peer arriving or leaving, of which a player's reaches the
 /// actor and any other's is passed over, or one of the actor's messages never to be delivered. The
-/// start comes only first, and [`Channel::open`](crate::frame::Channel::open) takes it.
+/// start comes only first, and [`Channel::open`](crate::frame::Channel::open) takes it. A player
+/// arrives with their document, which the runtime always gives for a player; a connect that
+/// carries none, or one that does not read, is said on stderr as any message that does not read
+/// is, and reaches no handler.
 fn from_stubs<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
     if message.kind == UNDELIVERED {
         return undelivered(state, ctx, message);
@@ -333,11 +338,16 @@ fn from_stubs<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
     let Some(player) = peer else {
         return;
     };
-    ctx.handling(message.at);
     if arrived {
+        let player = match fields.document(player) {
+            Ok(player) => player,
+            Err(why) => return unreadable(message, why),
+        };
+        ctx.handling(message.at);
         ctx.connected(player.clone());
-        state.on_connect(ctx, player);
+        state.on_connect(ctx, &player);
     } else {
+        ctx.handling(message.at);
         ctx.disconnected(&player);
         state.on_disconnect(ctx, player);
     }
@@ -362,23 +372,6 @@ fn from_timers<A: Actor>(state: &mut A, ctx: &mut Ctx, kept: &mut Kept<A>, messa
     // repeating timer keeps its phase by.
     ctx.handling(set_for);
     ctx.fire(state, Timer { name, at: set_for }, kept);
-}
-
-/// A reply from `jamfox/profiles`, about the player its meta names.
-fn from_profiles<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
-    let Some(player) = profiles::about(&message.meta) else {
-        return disagree(format_args!(
-            "a reply came from jamfox/profiles about {:?}, which is no player",
-            String::from_utf8_lossy(&message.meta)
-        ));
-    };
-    // When the reply was queued for this actor, which may be well before this quantum.
-    ctx.handling(message.at);
-    state.on_profile(
-        ctx,
-        player,
-        profiles::reply(&message.kind, &message.payload),
-    );
 }
 
 /// Says that a runtime service sent a kind of message this build does not know.
@@ -417,7 +410,7 @@ mod tests {
     use super::*;
     use crate::encoding;
     use crate::frame::{Address, Out, Payload, answer, time};
-    use crate::{Error, Manual, Next, Profile, ProfileError};
+    use crate::{Error, Manual, Next, Player};
 
     /// An actor type that writes down every handler call.
     #[derive(Default)]
@@ -454,7 +447,7 @@ mod tests {
         let players = ctx.players();
         players
             .iter()
-            .map(PlayerId::as_str)
+            .map(|player| format!("{} ({})", player.id, player.profile.handle))
             .collect::<Vec<_>>()
             .join(",")
     }
@@ -513,10 +506,14 @@ mod tests {
             Ok(())
         }
 
-        fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
+        fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
             let at = ctx.event_time();
-            self.seen
-                .push(format!("{player} connected at {at:?}, to {}", names(ctx)));
+            self.seen.push(format!(
+                "{} as {} connected at {at:?}, to {}",
+                player.id,
+                player.profile.handle,
+                names(ctx)
+            ));
         }
 
         fn on_disconnect(&mut self, ctx: &mut Ctx, player: PlayerId) {
@@ -533,16 +530,6 @@ mod tests {
                 ctx.set_timer("again", time(20));
             }
             Next::Done
-        }
-
-        fn on_profile(
-            &mut self,
-            ctx: &mut Ctx,
-            player: PlayerId,
-            profile: Result<Profile, ProfileError>,
-        ) {
-            let at = ctx.event_time();
-            self.seen.push(format!("{player} is {profile:?} at {at:?}"));
         }
     }
 
@@ -580,8 +567,21 @@ mod tests {
         command_with(from, b"", kind, payload)
     }
 
+    /// The document of a player whose handle is `handle`, as the platform writes it.
+    fn document(handle: &str) -> Vec<u8> {
+        format!(r#"{{"profile":{{"handle":"{handle}"}}}}"#).into_bytes()
+    }
+
+    /// A connect of `player`, whose handle is their id.
     fn connect(player: &str, at: u64) -> Result<Message, String> {
-        let payload = Payload::default().text(&format!("player/{player}"));
+        connect_as(player, player, at)
+    }
+
+    /// A connect of `player`, whose handle is `handle`.
+    fn connect_as(player: &str, handle: &str, at: u64) -> Result<Message, String> {
+        let payload = Payload::default()
+            .text(&format!("player/{player}"))
+            .bytes(&document(handle));
         Ok(message("jamfox/stubs", "Connect", at, b"", payload))
     }
 
@@ -594,11 +594,6 @@ mod tests {
     fn fired(name: &str) -> Result<Message, String> {
         let payload = Payload::default().text(name).u64(2);
         Ok(message("jamfox/timers", "Fired", 3, b"", payload))
-    }
-
-    /// A reply from `jamfox/profiles` about `meta`, queued at `at`.
-    fn replied(meta: &[u8], at: u64, kind: &str, payload: Payload) -> Result<Message, String> {
-        Ok(message("jamfox/profiles", kind, at, meta, payload))
     }
 
     /// `out` as the outbox holds it.
@@ -800,7 +795,7 @@ mod tests {
                 "jamfox/stubs",
                 "Connect",
                 b"",
-                Payload::default().text("player/bob").u64(3),
+                Payload::default().text("player/bob").bytes(&document("bo")),
             ),
             (
                 "jamfox/stubs",
@@ -823,19 +818,6 @@ mod tests {
                 "Fired",
                 b"",
                 Payload::default().text("t").u64(2),
-            ),
-            (
-                "jamfox/profiles",
-                "Found",
-                b"bob",
-                Payload::default().bytes(br#"{"handle":"bo"}"#),
-            ),
-            ("jamfox/profiles", "NotFound", b"bob", Payload::default()),
-            (
-                "jamfox/profiles",
-                "Unavailable",
-                b"bob",
-                Payload::default().text("later"),
             ),
         ]
     }
@@ -915,9 +897,12 @@ mod tests {
         assert_eq!(
             seen,
             [
-                format!("bob connected at {:?}, to bob", time(5)),
-                format!("alice connected at {:?}, to alice,bob", time(6)),
-                "bob left alice".to_owned(),
+                format!("bob as bob connected at {:?}, to bob (bob)", time(5)),
+                format!(
+                    "alice as alice connected at {:?}, to alice (alice),bob (bob)",
+                    time(6)
+                ),
+                "bob left alice (alice)".to_owned(),
             ]
         );
         assert!(written.is_empty());
@@ -927,6 +912,97 @@ mod tests {
     fn a_connect_is_handled_every_time_it_comes() {
         let (seen, _) = handle(vec![connect("bob", 5), connect("bob", 5)]);
         assert_eq!(seen.len(), 2);
+    }
+
+    /// A player's document reaches `on_connect` as their `Player`, whatever else it holds: a
+    /// section, or a member of the profile, this build does not know is passed over.
+    #[test]
+    fn a_connect_reaches_on_connect_as_the_player_its_document_says() {
+        let fuller = Payload::default()
+            .text("player/carol")
+            .bytes(br#"{"friends":["bob"],"profile":{"avatar":"c.png","handle":"cee"}}"#);
+        let (seen, written) = handle(vec![
+            connect_as("bob", "bo-1", 5),
+            Ok(message("jamfox/stubs", "Connect", 6, b"", fuller)),
+        ]);
+        assert_eq!(
+            seen,
+            [
+                format!("bob as bo-1 connected at {:?}, to bob (bo-1)", time(5)),
+                format!(
+                    "carol as cee connected at {:?}, to bob (bo-1),carol (cee)",
+                    time(6)
+                ),
+            ]
+        );
+        assert!(written.is_empty());
+    }
+
+    /// A player who is here connecting again with another profile, who changed their handle say,
+    /// is that player from then on, in `on_connect` and in `ctx.players()`, and is still one
+    /// player.
+    #[test]
+    fn a_second_connect_replaces_the_players_profile() {
+        let (seen, _) = handle(vec![
+            connect_as("bob", "bo", 5),
+            connect("alice", 6),
+            connect_as("bob", "robert", 7),
+            disconnect("alice", 8),
+        ]);
+        assert_eq!(
+            seen,
+            [
+                format!("bob as bo connected at {:?}, to bob (bo)", time(5)),
+                format!(
+                    "alice as alice connected at {:?}, to alice (alice),bob (bo)",
+                    time(6)
+                ),
+                format!(
+                    "bob as robert connected at {:?}, to alice (alice),bob (robert)",
+                    time(7)
+                ),
+                "alice left bob (robert)".to_owned(),
+            ]
+        );
+    }
+
+    /// A connect of a player with no document, or with one that does not read as a player's,
+    /// reaches no handler, and the player is not taken to be here; the batch goes on. Another
+    /// realm's peer is passed over whatever follows it.
+    #[test]
+    fn a_connect_whose_document_does_not_read_reaches_no_handler() {
+        let with = |document: &[u8]| {
+            let payload = Payload::default().text("player/bob").bytes(document);
+            Ok(message("jamfox/stubs", "Connect", 1, b"", payload))
+        };
+        let (seen, written) = handle(vec![
+            Ok(message(
+                "jamfox/stubs",
+                "Connect",
+                1,
+                b"",
+                Payload::default().text("player/bob"),
+            )),
+            with(b"{}"),
+            with(b"42"),
+            with(br#"{"profile":{"name":"bo"}}"#),
+            Ok(message(
+                "jamfox/stubs",
+                "Connect",
+                1,
+                b"",
+                Payload::default().text("actor/lobby.main").raw(b"??"),
+            )),
+            connect("alice", 2),
+        ]);
+        assert_eq!(
+            seen,
+            [format!(
+                "alice as alice connected at {:?}, to alice (alice)",
+                time(2)
+            )]
+        );
+        assert!(written.is_empty());
     }
 
     #[test]
@@ -1085,44 +1161,10 @@ mod tests {
         assert_eq!(written, set("t", 9));
     }
 
-    /// A reply carries its lookup's meta back, so it reaches `on_profile` about the player its
-    /// lookup was about with nothing kept between the two, which is what lets an instance that
-    /// never asked handle it, in whatever order the replies come. Its handler is told when the
-    /// reply was queued.
-    #[test]
-    fn a_profile_reply_reaches_on_profile_about_the_player_its_meta_names() {
-        let (seen, written) = handle(vec![
-            replied(
-                b"bob",
-                4,
-                "Found",
-                Payload::default().bytes(br#"{"handle":"bo"}"#),
-            ),
-            replied(b"alice", 5, "NotFound", Payload::default()),
-            replied(
-                b"carol",
-                6,
-                "Unavailable",
-                Payload::default().text("too slow"),
-            ),
-        ]);
-        assert_eq!(
-            seen,
-            [
-                format!(r#"bob is Ok(Profile {{ handle: "bo" }}) at {:?}"#, time(4)),
-                format!("alice is Err(NotFound) at {:?}", time(5)),
-                format!(r#"carol is Err(Unavailable("too slow")) at {:?}"#, time(6)),
-            ]
-        );
-        assert!(written.is_empty());
-    }
-
     /// Messages this build cannot have been sent, one of each kind, and then a command.
     fn disagreements() -> Vec<Result<Message, String>> {
         let long = "x".repeat(65);
         vec![
-            replied(b"", 1, "Found", Payload::default().bytes(b"{}")),
-            replied(&[0xFF], 1, "NotFound", Payload::default()),
             Ok(message(
                 "jamfox/stubs",
                 "Start",
@@ -1142,6 +1184,27 @@ mod tests {
                 1,
                 b"",
                 Payload::default(),
+            )),
+            Ok(message(
+                "jamfox/stubs",
+                "Connect",
+                1,
+                b"",
+                Payload::default().text("player/bob"),
+            )),
+            Ok(message(
+                "jamfox/stubs",
+                "Connect",
+                1,
+                b"",
+                Payload::default().text("player/bob").bytes(b"42"),
+            )),
+            Ok(message(
+                "jamfox/profiles",
+                "Found",
+                1,
+                b"bob",
+                Payload::default().bytes(b"{}"),
             )),
             Err("an inbox frame could not be read: its kind is cut short".to_owned()),
             command("bob", "Say", r#"{"text":"after"}"#),
@@ -1231,8 +1294,6 @@ mod tests {
             [
                 "jamfox: a message from \"elsewhere/x\", which this build takes no messages from"
                     .to_owned(),
-                line("a reply came from jamfox/profiles about \"\", which is no player"),
-                line("a reply came from jamfox/profiles about \"\u{FFFD}\", which is no player"),
                 line("jamfox/stubs sent a second Start"),
                 line(
                     "jamfox/stubs sent a message of kind \"Pause\", which this build does not know"
@@ -1251,6 +1312,19 @@ mod tests {
                      1 to 64"
                 ),
                 line("a Connect from jamfox/stubs could not be read: its peer is cut short"),
+                line(
+                    "a Connect from jamfox/stubs could not be read: it carries no document for \
+                     player/bob"
+                ),
+                line(
+                    "a Connect from jamfox/stubs could not be read: the document of player/bob \
+                     does not read: invalid type: integer `42`, expected struct Document at line \
+                     1 column 2"
+                ),
+                line(
+                    "a message came from \"jamfox/profiles\", a service this build takes nothing \
+                     from"
+                ),
                 line("an inbox frame could not be read: its kind is cut short"),
             ]
         );

@@ -13,8 +13,8 @@ Here is an actor that writes every item of the trait out, each with a short body
 
 ```rust no_run
 use jamfox::{
-    Actor, Ctx, Error, Main, Next, Pending, PlayerId, Profile, ProfileError, Refusal, Setup,
-    Snapshot, Stub, Timer, Unhandled,
+    Actor, Ctx, Error, Main, Next, Pending, Player, PlayerId, Refusal, Setup, Snapshot, Stub,
+    Timer, Unhandled,
 };
 use serde::{Deserialize, Serialize};
 
@@ -86,26 +86,15 @@ impl Actor for Chat {
         eprintln!("a {kind} sent to {to} did not run: {why}");
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
-        ctx.ask_profile(&player);
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
+        let text = format!("{} is here", player.profile.handle);
+        ctx.send_all(Said { text }).expect("a handle is at most 40 bytes");
     }
 
     fn on_disconnect(&mut self, _ctx: &mut Ctx, _player: PlayerId) {}
 
     fn on_timer(&mut self, _ctx: &mut Ctx, _timer: Timer) -> Next {
         Next::Done
-    }
-
-    fn on_profile(
-        &mut self,
-        ctx: &mut Ctx,
-        _player: PlayerId,
-        profile: Result<Profile, ProfileError>,
-    ) {
-        if let Ok(profile) = profile {
-            let text = format!("{} is here", profile.handle);
-            ctx.send_all(Said { text }).expect("a handle is at most 40 bytes");
-        }
     }
 }
 
@@ -159,7 +148,7 @@ the start did is kept. Jamfox tries again later
 An `Err` that is a [`Decline`](/ending/#declining-a-key) ends the actor at once instead.
 
 `Setup` can read the clock, the players, the store and the timers, write rows and set timers, but
-cannot send or ask the platform ([Ctx and Setup](/ctx/)).
+cannot send ([Ctx and Setup](/ctx/)).
 
 ## resume
 
@@ -208,13 +197,17 @@ message. By default it writes that line to stderr ([Messages between actors](/me
 ## on_connect and on_disconnect
 
 ```rust ignore
-fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {}
+fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {}
 fn on_disconnect(&mut self, ctx: &mut Ctx, player: PlayerId) {}
 ```
 
-`on_connect` runs when a player arrives, and again when their page comes back having missed
-messages. `ctx.players()` already includes them, so send them everything their page shows.
-`on_disconnect` runs when they leave, and `ctx.players()` no longer includes them. When each runs is
+`on_connect` runs when a player arrives, with who they are: their id, `player.id`, and their
+profile, `player.profile`, whose `handle` is what to show ([Players and views: Player](/players/#player)).
+It runs again for a player who is here when their page comes back having missed messages, and
+when they come back with a profile that differs from the one the actor was given, as after they
+change their handle. `ctx.players()` already includes them, as `player`, so send them everything
+their page shows. `on_disconnect` runs when they leave, with their id, and `ctx.players()` no
+longer includes them. When each runs is
 the platform's to say ([Players and pages: Connecting](https://docs.jamfox.com/concepts/players-and-pages/#connecting)).
 By default both do nothing.
 
@@ -227,15 +220,6 @@ fn on_timer(&mut self, ctx: &mut Ctx, timer: Timer) -> Next { Next::Done }
 A timer came due. Return `Next::Done` once the firing is handled, or `Next::Again` to commit what
 is done so far and be called again with the same firing ([Timers](/timers/)). By default it does
 nothing.
-
-## on_profile
-
-```rust ignore
-fn on_profile(&mut self, ctx: &mut Ctx, player: PlayerId, profile: Result<Profile, ProfileError>) {}
-```
-
-The platform's answer to `ctx.ask_profile(&player)` ([Asking the platform](/platform/)). By default
-it does nothing.
 
 ## jamfox::run
 
