@@ -43,7 +43,8 @@ the minor version.
   `PlayerId` it took before and whose `profile.handle` is the player's handle
   ([Players and views: Player](/players/#player)). Write `player.id` where the id was used.
 - `ctx.players()` returns `Vec<Player>`, each with its profile, in `start` and `resume` too: map it
-  to `.id` where ids are wanted.
+  to `.id` where ids are wanted. `ctx.player(&id)` is the one player with that id, if they are here
+  ([Players and views: Who is here](/players/#who-is-here)).
 - `ctx.ask_profile`, `on_profile` and `ProfileError` are gone, since every profile comes with its
   player. Delete them, and any state that held a name until a lookup answered.
 - In tests, `requests`, `reply`, `Request` and `Reply` are gone: connect a player with a handle by

@@ -1,6 +1,7 @@
 //! The example's lobby, `lobby.main`: a player's `Open` names a table by its number, and the lobby
 //! tells that table who opened it, by the handle the player connected with, which makes it if
-//! nothing has, and lists the open tables to everyone. A table that closes tells the lobby, which lists it no longer. Nothing lists a world's
+//! nothing has, and lists the open tables to everyone. An `Open` from a player the lobby has not
+//! been told is here is refused, since it has no handle to give. A table that closes tells the lobby, which lists it no longer. Nothing lists a world's
 //! actors, so this list is the only one there is.
 
 use std::collections::BTreeSet;
@@ -71,15 +72,14 @@ impl Actor for LobbyGame {
     ) -> Result<(), Refusal> {
         match command {
             Command::Open { table } => {
+                // The table says who opened it by handle, so a sender the lobby has not been told
+                // is here, and so has no handle for, opens nothing.
+                let Some(here) = state.ctx().player(&player) else {
+                    return Err(state.refuse("the lobby does not know you are here yet"));
+                };
+                let by = here.profile.handle.clone();
                 let (lobby, ctx) = state.accept();
                 let to = Table::new(table).expect("a number is always a key");
-                // A command comes over the sender's stub, so they are here, with the profile they
-                // last connected with; the id stands in should the actor ever not know them.
-                let by = ctx
-                    .players()
-                    .into_iter()
-                    .find(|here| here.id == player)
-                    .map_or_else(|| player.to_string(), |here| here.profile.handle);
                 ctx.send_to(&to, ToTable::Opened { by })
                     .expect("a table's number and a handle are well within a message's limits");
                 lobby.tables.insert(table);

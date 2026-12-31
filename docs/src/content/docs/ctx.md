@@ -18,6 +18,7 @@ quantum crashes ([State: Commits](https://docs.jamfox.com/concepts/state/#commit
 | `now() -> SystemTime`                         | yes   | yes     | [The clock](/clock-and-randomness/#the-clock)  |
 | `event_time() -> SystemTime`                  | yes   | yes     | [The clock](/clock-and-randomness/#the-clock)  |
 | `players() -> Vec<Player>`                    | yes   | yes     | [Players](/players/#who-is-here)               |
+| `player(&id) -> Option<&Player>`              | yes   | yes     | [Players](/players/#who-is-here)               |
 | `send(&player, message)`                      | yes   | no      | [Players](/players/#sending-to-players)        |
 | `send_all(message)`                           | yes   | no      | [Players](/players/#sending-to-players)        |
 | `send_to(&stub, message)`                     | yes   | no      | [Messages](/messages/#sending)                 |

@@ -152,6 +152,13 @@ impl<P> Ctx<P> {
         self.players.values().cloned().collect()
     }
 
+    /// The player `id` among [`players`](Ctx::players), with the profile they last connected
+    /// with, or `None` if the actor has not been told they are here: they never connected, or
+    /// they have left. It looks one player up without copying everyone.
+    pub fn player(&self, id: &PlayerId) -> Option<&Player> {
+        self.players.get(id)
+    }
+
     /// Puts timer `name` at `at`, replacing any instant it stood at. An instant at or before now
     /// fires at the clock's next instant, in a later batch. See [`Actor::on_timer`].
     ///

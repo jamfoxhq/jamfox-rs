@@ -433,6 +433,7 @@ mod tests {
         Arm { name: String },
         Quiet,
         End,
+        Who,
     }
 
     #[derive(Serialize)]
@@ -509,6 +510,14 @@ mod tests {
                 Command::Arm { name } => state.accept().1.set_timer(&name, time(9)),
                 Command::Quiet => {}
                 Command::End => state.accept().1.end(),
+                Command::Who => {
+                    let (log, ctx) = state.accept();
+                    let who = ctx.player(&player).map_or_else(
+                        || "nobody here".to_owned(),
+                        |here| format!("{} ({})", here.id, here.profile.handle),
+                    );
+                    log.seen.push(format!("{player} is {who}"));
+                }
             }
             Ok(())
         }
@@ -776,7 +785,7 @@ mod tests {
             failed(
                 5,
                 "the game could not read this command: no handler for command Fly; this game \
-                 takes Say, Refuse, Late, Arm, Quiet, End",
+                 takes Say, Refuse, Late, Arm, Quiet, End, Who",
             ),
             refused(6, "six"),
         ];
@@ -973,6 +982,43 @@ mod tests {
         );
     }
 
+    /// `ctx.player` finds the sender among the players by id, with the profile of their latest
+    /// connect, and finds nobody for a player who never connected or has left.
+    #[test]
+    fn a_player_is_found_by_id_only_while_here() {
+        let (seen, _) = handle(vec![
+            command("carol", "Who", ""),
+            connect_as("bob", "bo", 2),
+            connect("alice", 3),
+            command("bob", "Who", ""),
+            connect_as("bob", "robert", 4),
+            command("bob", "Who", ""),
+            disconnect("bob", 5),
+            command("bob", "Who", ""),
+            command("alice", "Who", ""),
+        ]);
+        assert_eq!(
+            seen[..],
+            [
+                "carol is nobody here".to_owned(),
+                format!("bob as bo connected at {:?}, to bob (bo)", time(2)),
+                format!(
+                    "alice as alice connected at {:?}, to alice (alice),bob (bo)",
+                    time(3)
+                ),
+                "bob is bob (bo)".to_owned(),
+                format!(
+                    "bob as robert connected at {:?}, to alice (alice),bob (robert)",
+                    time(4)
+                ),
+                "bob is bob (robert)".to_owned(),
+                "bob left alice (alice)".to_owned(),
+                "bob is nobody here".to_owned(),
+                "alice is alice (alice)".to_owned(),
+            ]
+        );
+    }
+
     /// A connect of a player with no document, or with one that does not read as a player's,
     /// reaches no handler, and the player is not taken to be here; the batch goes on. Another
     /// realm's peer is passed over whatever follows it.
@@ -1105,7 +1151,7 @@ mod tests {
         let unknown = failed(
             0,
             "the game could not read this command: no handler for command Bogus; this game takes \
-             Say, Refuse, Late, Arm, Quiet, End",
+             Say, Refuse, Late, Arm, Quiet, End, Who",
         );
         let undecodable = failed(
             1,

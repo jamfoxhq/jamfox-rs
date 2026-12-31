@@ -1,6 +1,6 @@
 ---
 title: Players and views
-description: PlayerId and every way to make, read and compare one; Player and the Profile a player connects with, and showing their handles; who is here with ctx.players(); sending a message to one player or to everyone, what a message's kind and payload are, and when a send is refused; and sending each player a view of their own to keep secrets.
+description: PlayerId and every way to make, read and compare one; Player and the Profile a player connects with, and showing their handles; who is here with ctx.players() and ctx.player(&id); sending a message to one player or to everyone, what a message's kind and payload are, and when a send is refused; and sending each player a view of their own to keep secrets.
 ---
 
 An actor knows a player by a `PlayerId`, hears them arrive, with who they are, and leave, and sends
@@ -134,6 +134,67 @@ had been told of when the instance started, each with the profile they last conn
 actor's first start finds nobody. The record survives every new instance, so an actor never needs
 to keep its players' profiles itself
 ([Players and pages: What an actor knows](https://docs.jamfox.com/concepts/players-and-pages/#what-an-actor-knows-about-a-player)).
+
+`ctx.player(&id)` is one of them, the `Player` with that id, or `None` if the actor has not been
+told they are here: they never connected, or they have left. It borrows the player rather than
+copying everyone, so a handler that wants one player's handle, such as a command's sender's, asks
+for that one. A command's sender is almost always here, since a command comes over their
+connection, but not always: a player left out of a start
+([Errors: The SDK's lines on stderr](/errors/#the-sdks-lines-on-stderr)) can still send one. A
+handler that needs the sender's profile says what happens without it; this one refuses the
+command:
+
+```rust no_run
+use jamfox::{Actor, Error, Main, Manual, Pending, PlayerId, Refusal, Setup};
+use serde::{Deserialize, Serialize};
+
+jamfox::actor_types! { Square = "square": jamfox::Nothing, key Main; }
+
+#[derive(Deserialize)]
+enum Command {
+    Shout { text: String },
+}
+
+/// A shout, and who shouted it, by handle.
+#[derive(Serialize)]
+struct Shouted {
+    by: String,
+    text: String,
+}
+
+struct Crier;
+
+impl Actor for Crier {
+    type Command = Command;
+    type Type = Square;
+    type Persistence = Manual;
+
+    fn start(_: &mut Setup, _: Main) -> Result<Self, Error> {
+        Ok(Crier)
+    }
+
+    fn on_command(
+        state: Pending<'_, Self>,
+        player: PlayerId,
+        command: Command,
+    ) -> Result<(), Refusal> {
+        let Command::Shout { text } = command;
+        let Some(here) = state.ctx().player(&player) else {
+            return Err(state.refuse("the square does not know you are here yet"));
+        };
+        let by = here.profile.handle.clone();
+        let (_, ctx) = state.accept();
+        if let Err(misuse) = ctx.send_all(Shouted { by, text }) {
+            eprintln!("the shout was not sent: {misuse}");
+        }
+        Ok(())
+    }
+}
+
+fn main() {
+    jamfox::run::<Crier>()
+}
+```
 
 ## Showing handles
 
