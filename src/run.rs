@@ -762,18 +762,6 @@ mod tests {
         assert_eq!(written, answers.concat());
     }
 
-    /// A reply from `jamfox/actor` is one a runtime from before `Answer` gives, which this build
-    /// cannot run on; anything else from it is a disagreement, said on stderr, and the batch goes on.
-    #[test]
-    fn a_message_from_jamfox_actor_but_unavailable_is_a_disagreement() {
-        let (seen, written) = handle(vec![
-            Ok(message("jamfox/actor", "Ended", 1, b"", Payload::default())),
-            command("bob", "Say", r#"{"text":"after"}"#),
-        ]);
-        assert_eq!(seen, ["bob said after"]);
-        assert_eq!(written, to("bob", "Said", b"", &mp(r#"{"text":"after"}"#)));
-    }
-
     /// Every payload the runtime writes, as this build knows it.
     fn from_the_runtime() -> Vec<(&'static str, &'static str, &'static [u8], Payload)> {
         vec![
@@ -1229,13 +1217,7 @@ mod tests {
                 b"bob",
                 Payload::default().bytes(b"{}"),
             )),
-            Ok(message(
-                "jamfox/actor",
-                "Unavailable",
-                1,
-                b"",
-                Payload::default().text("no such kind"),
-            )),
+            Ok(message("jamfox/actor", "Ended", 1, b"", Payload::default())),
             Err("an inbox frame could not be read: its kind is cut short".to_owned()),
             command("bob", "Say", r#"{"text":"after"}"#),
         ]

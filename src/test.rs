@@ -104,8 +104,9 @@ pub fn store() -> Store {
     Store::new()
 }
 
-/// A [`Profile`] whose handle is `handle`, for [`World::player_as`] to make a player with, so that a test names the profile's fields in Rust, where a misspelt one fails to compile,
-/// rather than in JSON. Any text is taken, a handle the platform would never give among them, so a
+/// A [`Profile`] whose handle is `handle`, for [`World::player_as`] to make a player with, so that
+/// a test names the profile's fields in Rust, where a misspelt one fails to compile, rather than in
+/// JSON. Any text is taken, a handle the platform would never give among them, so a
 /// test can hand a game one. A field `Profile` gains later takes its default here, and gets a
 /// method of its own to set it. Like [`encoded_size`], it calls nothing in the runtime, so it works
 /// on any target.
@@ -649,11 +650,21 @@ mod tests {
     )]
     fn making_the_same_player_twice_in_one_world_fails_the_test() {
         let world = unmade("w1");
-        let alice = world.player("alice");
-        assert_eq!(alice.profile, super::profile("alice"));
-        // Another world's player of the same id is another player.
-        let _ = unmade("w2").player("alice");
+        let _ = world.player("alice");
         let _ = world.player_as("alice", &super::profile("ada-l"));
+    }
+
+    /// The rule is a world's: another world's player of the same id is another player, and one
+    /// world makes as many players as have ids of their own.
+    #[test]
+    fn each_world_makes_its_own_players() {
+        let w1 = unmade("w1");
+        let alice = w1.player("alice");
+        assert_eq!(alice.profile, super::profile("alice"));
+        let bob = w1.player_as("bob", &super::profile("bo"));
+        assert_eq!(bob.profile, super::profile("bo"));
+        let other = unmade("w2").player_as("alice", &super::profile("ada-l"));
+        assert_eq!(other.profile, super::profile("ada-l"));
     }
 
     /// A player connects only to the actors of their own world.

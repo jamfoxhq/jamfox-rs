@@ -38,9 +38,8 @@ jamfox test tests/timers
 # The recipe of a large value in chunked rows: a restart restores the value, and a change to one
 # byte writes one row.
 jamfox test tests/chunks
-# Who a player is: the profile they connect with, which a connection keeps for every actor it
-# reaches, and which a new instance's start lists with them, which only the runtime's worlds can
-# show.
+# Who a player is: the profile a player has, which every actor they connect to is given, and which
+# a new instance's start lists with them, which only the runtime's worlds can show.
 jamfox test tests/players
 
 # The reference's samples are compiled by `cargo test` above, as doctests (src/reference.rs). Its
