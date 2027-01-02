@@ -23,8 +23,8 @@
 //! The services this build speaks with, and what each carries:
 //!
 //! ```text
-//! jamfox/stubs   sends  Start: list(peer [bytes(document)]) [text(self)]
-//!                       Connect: text(peer) [bytes(document)]   Disconnect: text(peer)
+//! jamfox/stubs   sends  Start: list(peer bytes(document)) [text(self)]
+//!                       Connect: text(peer) bytes(document)   Disconnect: text(peer)
 //!                       Undelivered: text(to) text(why) [text(kind)] [bytes(detail)]
 //! jamfox/timers  takes  Set: text(name) u64(at)  Cancel: text(name)
 //!                sends  Fired: text(name) u64(set_for)
@@ -34,7 +34,7 @@
 //! A field in square brackets was appended during `v0`, so it may be left out, and it is read with
 //! [`Reader::appended_text`] or [`Reader::appended_bytes`]. A player's document, in a `Start`'s
 //! entry and in a `Connect`, is the JSON the platform says of them ([`Player`]); the runtime
-//! carries it without reading it, and leaves it out only for a peer it was given none for.
+//! carries it without reading it, and every player's entry and connect has one.
 //!
 //! The rest of the SDK speaks in [`Message`]s and [`Out`]s, and never sees a length or a buffer.
 
@@ -50,12 +50,6 @@ use crate::{Player, PlayerId};
 /// asked for.
 pub(crate) const REBUILD: &str =
     "the runtime and this SDK disagree about the ABI, so rebuild the game against this runtime";
-
-/// The end of the complaint about a player who arrives with no document, which a runtime from
-/// before documents sends every player as: rebuilding the game changes nothing there.
-pub(crate) const NO_DOCUMENT: &str = "the runtime running this actor is older than its SDK and \
-     tells it nothing of who a player is, so no player reaches the game; update the jamfox \
-     command to its latest release";
 
 /// The realm of the runtime's own services.
 pub(crate) const JAMFOX: &str = "jamfox";
@@ -94,10 +88,6 @@ pub(crate) const SET: &str = "Set";
 pub(crate) const CANCEL: &str = "Cancel";
 pub(crate) const FIRED: &str = "Fired";
 
-/// The reply a runtime's service gives a request of a kind it does not know, `text(reason)`: from
-/// `jamfox/actor`, what a runtime from before [`ANSWER`] answers one with.
-pub(crate) const UNAVAILABLE: &str = "Unavailable";
-
 /// The outcome of a frame the game's own code refused, its bytes the reason in the SDK's encoding;
 /// and the `why` of an `Undelivered` for one of the actor's messages that its receiver refused.
 pub(crate) const REFUSED: &str = "Refused";
@@ -123,11 +113,6 @@ pub(crate) struct Start {
     /// The players the actor has been told are here, as its store records them, each as their
     /// latest connect said: what is still queued behind the start has still to be told.
     pub(crate) players: BTreeMap<PlayerId, Player>,
-    /// Why each player the list names who is left out of `players` was: their entry carried no
-    /// document, or one that does not read. Said on stderr, as a `Connect` that does not read is,
-    /// and the rest of the start is read, since one such entry failing every start of the actor
-    /// would leave it unable to hear the `Connect` that mends it.
-    pub(crate) left_out: Vec<String>,
     /// The actor's own address, `actor/<type>.<key>`, or empty from a runtime that names none.
     pub(crate) me: String,
 }
@@ -490,12 +475,11 @@ impl Start {
         }
         let mut fields = Reader::new(&first.payload);
         let unreadable = |why: String| format!("the runtime's Start could not be read: {why}");
-        let (players, left_out) = fields.peers().map_err(unreadable)?;
+        let players = fields.peers().map_err(unreadable)?;
         let me = fields.appended_text("address").map_err(unreadable)?;
         Ok(Start {
             at: first.at,
             players,
-            left_out,
             me: me.unwrap_or_default().to_owned(),
         })
     }
@@ -583,43 +567,31 @@ impl<'b> Reader<'b> {
         Ok(Some(player))
     }
 
-    /// The player `id`, as the document that follows their peer, `[bytes(document)]`, says they
-    /// are; `None` when there is no document, or why not, when it does not read. What follows the
-    /// document is passed over.
-    pub(crate) fn document(&mut self, id: &PlayerId) -> Result<Option<Player>, String> {
-        let Some(document) = self.appended_bytes("document")? else {
-            return Ok(None);
-        };
-        player::player(id.clone(), document).map(Some)
+    /// The player `id`, as the document that follows their peer, `bytes(document)`, says they
+    /// are; or why not, when there is none or it does not read. What follows the document is
+    /// passed over.
+    pub(crate) fn document(&mut self, id: &PlayerId) -> Result<Player, String> {
+        let document = self.bytes("document")?;
+        player::player(id.clone(), document)
     }
 
-    /// The peers list, of which the players are kept, and a line for stderr for each player whose
-    /// entry does not read as one, for want of a document that reads, saying who was left out and
-    /// what to do. A count bigger than the bytes left could hold runs out of bytes, and is cut
-    /// short, before it has set aside anything for peers that are not there; an entry whose peer
-    /// does not read fails the whole list, since nothing says whom it was for.
-    pub(crate) fn peers(&mut self) -> Result<(BTreeMap<PlayerId, Player>, Vec<String>), String> {
+    /// The peers list, of which the players are kept, each with the document their entry carries.
+    /// A count bigger than the bytes left could hold runs out of bytes, and is cut short, before it
+    /// has set aside anything for peers that are not there. An entry that does not read, for want
+    /// of a peer or a document, fails the whole list: the runtime writes a document for every
+    /// player, so one it did not is the runtime and this build disagreeing about the ABI.
+    pub(crate) fn peers(&mut self) -> Result<BTreeMap<PlayerId, Player>, String> {
         let count = u32::from_le_bytes(self.array("peers list")?);
         let mut players = BTreeMap::new();
-        let mut left_out = Vec::new();
         for _ in 0..count {
             let mut entry = self.entry("peers list")?;
             let Some(id) = entry.peer("peers list")? else {
                 continue;
             };
-            let left =
-                |why: &str| format!("the Start from jamfox/stubs left player/{id} out: {why}");
-            match entry.document(&id) {
-                Ok(Some(player)) => {
-                    players.insert(id, player);
-                }
-                Ok(None) => left_out.push(left(&format!(
-                    "its entry carries no document; {NO_DOCUMENT}"
-                ))),
-                Err(why) => left_out.push(left(&format!("{why}; {REBUILD}"))),
-            }
+            let player = entry.document(&id)?;
+            players.insert(id, player);
         }
-        Ok((players, left_out))
+        Ok(players)
     }
 
     /// A list's entry, `bytes` holding the entry's fields, to be read from the front: what follows
@@ -854,7 +826,6 @@ mod tests {
             Ok(Start {
                 at: time(5),
                 players: [(player("alice"), ada), (player("bob"), bo)].into(),
-                left_out: Vec::new(),
                 me: String::new(),
             })
         );
@@ -864,11 +835,10 @@ mod tests {
         );
     }
 
-    /// A player whose entry carries no document, or one that does not read, is left out of the
-    /// start's players, saying why, and the entries after it are read: one such entry failing
-    /// every start of the actor would keep it from ever hearing the connect that mends it.
+    /// A player's entry with no document, with a document cut short, or with one that does not
+    /// read as a player's, is a start that does not read: the runtime writes one for every player.
     #[test]
-    fn a_player_whose_document_does_not_read_is_left_out_of_the_start_and_the_rest_are_read() {
+    fn a_start_whose_player_entry_has_no_document_that_reads_does_not_read() {
         let entry = |peer: &str, document: Option<&[u8]>| {
             let entry = Payload::default().text(peer);
             match document {
@@ -882,38 +852,35 @@ mod tests {
             vec![9, 0, 0, 0, b'{'],
         ]
         .concat();
+        let cases = [
+            (
+                entry("player/bob", None),
+                "its document is cut short".to_owned(),
+            ),
+            (cut, "its document is cut short".to_owned()),
+            (
+                entry("player/carol", Some(b"{}")),
+                "the document of player/carol does not read: missing field `profile` at line 1 \
+                 column 2"
+                    .to_owned(),
+            ),
+        ];
+        for (bad, why) in cases {
+            let first = listing(1, &[entry("player/alice", Some(&document("alice"))), bad]);
+            assert_eq!(
+                Start::read(&first),
+                Err(format!("the runtime's Start could not be read: {why}"))
+            );
+        }
+        // An actor's entry carries nothing this build reads, and is passed over as before.
         let first = listing(
             1,
             &[
+                entry("actor/lobby.main", None),
                 entry("player/alice", Some(&document("alice"))),
-                entry("player/bob", None),
-                entry("player/carol", Some(b"{}")),
-                cut,
-                entry("player/eve", Some(&document("eve"))),
             ],
         );
-
-        let read = Start::read(&first).unwrap();
-
-        assert_eq!(read.players, listed(&["alice", "eve"]));
-        assert_eq!(
-            read.left_out,
-            [
-                format!(
-                    "the Start from jamfox/stubs left player/bob out: its entry carries no \
-                     document; {NO_DOCUMENT}"
-                ),
-                format!(
-                    "the Start from jamfox/stubs left player/carol out: the document of \
-                     player/carol does not read: missing field `profile` at line 1 column 2; \
-                     {REBUILD}"
-                ),
-                format!(
-                    "the Start from jamfox/stubs left player/dan out: its document is cut short; \
-                     {REBUILD}"
-                ),
-            ]
-        );
+        assert_eq!(Start::read(&first).unwrap().players, listed(&["alice"]));
     }
 
     /// The start says the actor's own address after the peers list, and a field a newer runtime

@@ -1204,7 +1204,6 @@ impl<P> Ctx<P> {
         let start = Start {
             at: std::time::UNIX_EPOCH,
             players: BTreeMap::new(),
-            left_out: Vec::new(),
             me: String::new(),
         };
         Ctx {

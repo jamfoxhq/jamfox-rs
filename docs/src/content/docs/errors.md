@@ -92,11 +92,7 @@ It crashes the quantum when:
 - `on_command` or `on_message` returns `Err` after `accept()`: `jamfox: on_command returned Err
   after accept() had taken the command, which can no longer be refused, so the quantum crashes and
   keeps nothing it did; refuse before accept(), and return Ok(()) after it`
-  ([Commands and refusals: Refusing after accepting](/commands/#refusing-after-accepting));
-- the runtime is older than the SDK and does not take a command's answer: `jamfox: the runtime
-  running this actor is older than its SDK: …; update the jamfox command to its latest release`.
-  It comes at the first refusal or command that did not run, which was taken as handled
-  ([Commands and refusals: Refusals](/commands/#refusals)).
+  ([Commands and refusals: Refusing after accepting](/commands/#refusing-after-accepting)).
 
 It fails every start when:
 
@@ -105,19 +101,18 @@ It fails every start when:
 - a `Snapshot` actor's saved state no longer reads as its type: give fields added since
   `#[serde(default)]`;
 - a `Snapshot` actor's state straight out of `start` is too big to save;
-- `start` or `resume` returns an `Err` that is not a `Decline`.
+- `start` or `resume` returns an `Err` that is not a `Decline`;
+- the runtime's start does not read, as when it lists a player with no profile or one that does
+  not read: the runtime and the SDK disagree about the ABI, and the line says to rebuild the game
+  against the runtime.
 
 ## The SDK's lines on stderr
 
 The SDK's own lines on stderr begin `jamfox: `. They say why a start failed, why an actor ended at
 once, or that Jamfox handed over something this build cannot read, which the SDK passes over while
 it handles the rest of the batch; a line that advises rebuilding the game against the runtime means
-the SDK and the runtime disagree. A player's connect whose profile does not read is one of these:
-`on_connect` does not run for it, and a start leaves that player out of `ctx.players()`, saying so,
-and reads the rest. A connect or a start's entry that carries no profile at all is said the same
-way, but the line advises updating the `jamfox` command, whose older releases tell an actor nothing
-of who a player is. A player left out of a start is not here as far as the instance knows until
-they connect again: `send_all` skips them, a command of theirs still reaches `on_command` from an
-id `ctx.players()` does not list, and `on_disconnect` can run for them. A panic's message and its place reach stderr too. Under
+the SDK and the runtime disagree. A player's connect that carries no profile, or one that does not read, is one of these:
+`on_connect` does not run for it. A start with such a player does not read, and fails, as any start
+that does not read does. A panic's message and its place reach stderr too. Under
 `jamfox serve` and `jamfox test` each line is printed with the actor's name
 ([Running it locally: The log](https://docs.jamfox.com/guides/running-locally/#the-log)).

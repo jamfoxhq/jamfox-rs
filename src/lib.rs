@@ -241,8 +241,8 @@
 //! which the page's `send` fails with; so is every command queued for an actor that has ended.
 //! Either way the rest of the batch runs on. Another actor's message is answered the same, and its
 //! sender hears of a refusal or a failure in [`Actor::on_unhandled`]. An actor built with this SDK
-//! needs a runtime that takes these answers: on an older `jamfox` command it crashes at the first
-//! one, saying to update it.
+//! needs a runtime that takes these answers: an older `jamfox` command takes every command as
+//! handled, so build and test with its latest release.
 //!
 //! # Too big to store or send
 //!

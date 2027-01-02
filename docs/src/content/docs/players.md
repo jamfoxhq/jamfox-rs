@@ -94,8 +94,8 @@ pub struct Player {
 A connected player: their id, and the profile the platform gives with them as they connect.
 `on_connect` is given one, and `ctx.players()` lists everyone here as one apiece. It is `Clone`,
 `Debug` and `Eq`. It is `#[non_exhaustive]`: a later release may tell an actor more of a player,
-as a field of its own, so a game reads a `Player` and never makes one; a test connects a player
-with a profile of its choosing ([Testing: Who a player is](/testing/#who-a-player-is)).
+as a field of its own, so a game reads a `Player` and never makes one; a test makes a player with
+a profile of its choosing ([Testing: Who a player is](/testing/#who-a-player-is)).
 
 What it holds is as fresh as the player's latest connect, not as what the platform says of them
 now. A player who changes their handle while here is not told of at once: the new profile arrives
@@ -139,10 +139,8 @@ to keep its players' profiles itself
 told they are here: they never connected, or they have left. It borrows the player rather than
 copying everyone, so a handler that wants one player's handle, such as a command's sender's, asks
 for that one. A command's sender is almost always here, since a command comes over their
-connection, but not always: a player left out of a start
-([Errors: The SDK's lines on stderr](/errors/#the-sdks-lines-on-stderr)) can still send one. A
-handler that needs the sender's profile says what happens without it; this one refuses the
-command:
+connection. A handler that needs the sender's profile says what happens without it; this one
+refuses the command:
 
 ```rust no_run
 use jamfox::{Actor, Error, Main, Manual, Pending, PlayerId, Refusal, Setup};

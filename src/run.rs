@@ -4,8 +4,8 @@
 use std::fmt::Display;
 
 use crate::frame::{
-    ACTOR, ACTOR_SERVICE, CONNECT, Channel, DISCONNECT, FAILED, FIRED, JAMFOX, Message,
-    NO_DOCUMENT, PLAYER, REBUILD, REFUSED, Reader, START, STUBS, TIMERS, UNAVAILABLE, UNDELIVERED,
+    ACTOR, CONNECT, Channel, DISCONNECT, FAILED, FIRED, JAMFOX, Message, PLAYER, REBUILD, REFUSED,
+    Reader, START, STUBS, TIMERS, UNDELIVERED,
 };
 use crate::persistence::Keep;
 use crate::{
@@ -38,9 +38,6 @@ pub fn run<A: Actor>() -> ! {
         fail_start(advice.replace("Command", "Message"));
     }
     let (channel, start) = Channel::open();
-    for line in &start.left_out {
-        eprintln!("jamfox: {line}");
-    }
     if let Err(why) = own_type::<A>(&start.me) {
         fail_start(why);
     }
@@ -178,7 +175,6 @@ fn dispatch<A: Actor>(
         Some((ACTOR, _)) => from_actor(state, ctx, &message),
         Some((JAMFOX, STUBS)) => from_stubs(state, ctx, &message),
         Some((JAMFOX, TIMERS)) => from_timers(state, ctx, kept, &message),
-        Some((JAMFOX, ACTOR_SERVICE)) => from_actor_service(&message),
         Some((JAMFOX, _)) => disagree(format_args!(
             "a message came from {:?}, a service this build takes nothing from",
             message.from
@@ -257,25 +253,6 @@ fn answer_refusal(ctx: &mut Ctx, refusal: &Refusal, what: &str) {
     ctx.refuse(&refusal.reason);
 }
 
-/// A message from `jamfox/actor`, which replies to nothing this build sends it: a runtime that
-/// knows `End` and not `Answer` takes an answer for a request of a kind it does not know, and
-/// replies `Unavailable` a batch later. Every refusal and failure would then reach its sender as
-/// taken, so the actor crashes, saying to update the `jamfox` command, rather than carry on as if
-/// its answers had been heard. The answer that met the old runtime first was already taken.
-fn from_actor_service(message: &Message) {
-    if message.kind == UNAVAILABLE {
-        eprintln!("jamfox: {OLD_RUNTIME}");
-        std::process::abort();
-    }
-    unknown(&message.kind, &message.from);
-}
-
-/// What an actor built with this SDK says on a runtime from before `Answer`, and what to do.
-const OLD_RUNTIME: &str = "the runtime running this actor is older than its SDK: it does not know \
-     Answer, the message the SDK tells it what came of a command with, so a command this actor \
-     refused or could not run was taken as handled; update the jamfox command to its latest \
-     release";
-
 /// An `Undelivered` from `jamfox/stubs`: one of this actor's messages will never be delivered,
 /// which reaches `on_unhandled`.
 fn undelivered<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
@@ -316,9 +293,8 @@ fn undelivered<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
 /// actor and any other's is passed over, or one of the actor's messages never to be delivered. The
 /// start comes only first, and [`Channel::open`](crate::frame::Channel::open) takes it. A player
 /// arrives with their document, which the runtime always gives for a player; a connect that
-/// carries one that does not read is said on stderr as any message that does not read is, and
-/// one that carries none, as a runtime from before documents sends, is said on stderr with what
-/// to do about that. Neither reaches a handler.
+/// carries none, or one that does not read, is said on stderr as any message that does not read
+/// is, and reaches no handler.
 fn from_stubs<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
     if message.kind == UNDELIVERED {
         return undelivered(state, ctx, message);
@@ -341,13 +317,7 @@ fn from_stubs<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
     };
     if arrived {
         let player = match fields.document(&player) {
-            Ok(Some(player)) => player,
-            Ok(None) => {
-                return eprintln!(
-                    "jamfox: a Connect from jamfox/stubs carries no document for player/{player}; \
-                     {NO_DOCUMENT}"
-                );
-            }
+            Ok(player) => player,
             Err(why) => return unreadable(message, why),
         };
         ctx.handling(message.at);
@@ -1259,6 +1229,13 @@ mod tests {
                 b"bob",
                 Payload::default().bytes(b"{}"),
             )),
+            Ok(message(
+                "jamfox/actor",
+                "Unavailable",
+                1,
+                b"",
+                Payload::default().text("no such kind"),
+            )),
             Err("an inbox frame could not be read: its kind is cut short".to_owned()),
             command("bob", "Say", r#"{"text":"after"}"#),
         ]
@@ -1365,10 +1342,7 @@ mod tests {
                      1 to 64"
                 ),
                 line("a Connect from jamfox/stubs could not be read: its peer is cut short"),
-                format!(
-                    "jamfox: a Connect from jamfox/stubs carries no document for player/bob; \
-                     {NO_DOCUMENT}"
-                ),
+                line("a Connect from jamfox/stubs could not be read: its document is cut short"),
                 line(
                     "a Connect from jamfox/stubs could not be read: the document of player/bob \
                      does not read: invalid type: integer `42`, expected struct Document at line \
@@ -1378,61 +1352,12 @@ mod tests {
                     "a message came from \"jamfox/profiles\", a service this build takes nothing \
                      from"
                 ),
+                line(
+                    "a message came from \"jamfox/actor\", a service this build takes nothing \
+                     from"
+                ),
                 line("an inbox frame could not be read: its kind is cut short"),
             ]
-        );
-    }
-
-    /// `Unavailable` from `jamfox/actor` is how a runtime from before `Answer` answers one, so the
-    /// actor crashes saying to update the `jamfox` command. It aborts, so this test starts this
-    /// test binary again for itself alone, as the one above does. Not on wasm32-wasip1.
-    #[cfg(not(target_os = "wasi"))]
-    #[test]
-    fn unavailable_from_jamfox_actor_crashes_saying_to_update_the_jamfox_command() {
-        const OLD: &str = "JAMFOX_SDK_TEST_OLD_RUNTIME";
-        if std::env::var_os(OLD).is_some() {
-            let unavailable = Payload::default().text("no such kind");
-            handle(vec![Ok(message(
-                "jamfox/actor",
-                "Unavailable",
-                1,
-                b"",
-                unavailable,
-            ))]);
-            return;
-        }
-        let me = std::env::current_exe().expect("a test knows where its binary is");
-        // The abort would otherwise leave a core file wherever the system writes them, often the
-        // directory the tests run in, so on Unix the binary runs through a shell that sets the
-        // core size limit to 0 first.
-        #[cfg(unix)]
-        let mut run = {
-            let mut sh = std::process::Command::new("sh");
-            sh.args(["-c", "ulimit -c 0 && exec \"$0\" \"$@\""]).arg(me);
-            sh
-        };
-        #[cfg(not(unix))]
-        let mut run = std::process::Command::new(me);
-        let run = run
-            .args([
-                "--exact",
-                "run::tests::unavailable_from_jamfox_actor_crashes_saying_to_update_the_jamfox_command",
-                "--nocapture",
-            ])
-            .env(OLD, "1")
-            .output()
-            .expect("the test binary runs");
-
-        assert!(!run.status.success(), "{run:?}");
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert!(
-            stderr.contains(
-                "jamfox: the runtime running this actor is older than its SDK: it does not know \
-                 Answer, the message the SDK tells it what came of a command with, so a command \
-                 this actor refused or could not run was taken as handled; update the jamfox \
-                 command to its latest release"
-            ),
-            "{stderr}"
         );
     }
 
