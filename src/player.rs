@@ -204,9 +204,10 @@ pub struct Profile {
 /// in the SDK's own encoding, MessagePack, as it writes a struct, of which this build reads
 /// `profile` and passes over the rest, so that a section added later reaches a game built today as
 /// nothing at all.
-#[derive(Serialize, Deserialize)]
-pub(crate) struct Document {
-    pub(crate) profile: Profile,
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct Document {
+    profile: Profile,
 }
 
 /// The player `id`, as the document the runtime carried with them, `document`, says they are; or
