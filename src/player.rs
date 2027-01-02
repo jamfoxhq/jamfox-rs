@@ -1,4 +1,4 @@
-//! Who players are: their ids, and what the platform says about them.
+//! Who players are: their ids, and what the platform tells an actor of each as they connect.
 
 use std::borrow::Borrow;
 use std::fmt;
@@ -27,19 +27,17 @@ use crate::Misuse;
 pub struct PlayerId(String);
 
 /// The longest id, in bytes, a `PlayerId` is: the runtime's `PLAYER_ID_LIMIT`, which it refuses a
-/// connect past, and no longer than a request's meta may be (`META_LIMIT`), where a profile lookup
-/// carries the id, a longer meta faulting the outbox and crashing the quantum that asked. So an id
-/// a player wrote into a command, which a game may well ask the platform about, fails to decode
-/// with the command instead, which then does not run, and an id read off the wire that is longer is one the runtime cannot have
-/// written. It is a quarter of the store's 256 bytes for a key, so a key that joins an id to a
-/// prefix, such as `season.<player>`, always fits. The platform's own ids, 26-character ULIDs, are
-/// shorter; the bound is the runtime's, not the platform's rule for ids.
+/// connect past. So an id a player wrote into a command that is longer fails to decode with the
+/// command instead, which then does not run, and an id read off the wire that is longer is one the
+/// runtime cannot have written. It is a quarter of the store's 256 bytes for a key, so a key that
+/// joins an id to a prefix, such as `season.<player>`, always fits. The platform's own ids,
+/// 26-character ULIDs, are shorter; the bound is the runtime's, not the platform's rule for ids.
 pub(crate) const ID_LIMIT: usize = 64;
 
 impl PlayerId {
     /// The id `id`, or `None` for `""`, which names nobody, and for an id longer than
     /// `ID_LIMIT`, which no player the runtime takes has. Every id the SDK reads, off the wire or
-    /// out of a command, is made here, so a game never holds one it could not ask about.
+    /// out of a command, is made here, so a game never holds one no player could have.
     pub(crate) fn new(id: String) -> Option<PlayerId> {
         if id.is_empty() || id.len() > ID_LIMIT {
             return None;
@@ -154,19 +152,38 @@ impl<'de> Deserialize<'de> for PlayerId {
     }
 }
 
-/// What the platform says about a player, in answer to
-/// [`Ctx::ask_profile`](crate::Ctx::ask_profile).
+/// A connected player: their id, and what the platform tells the actor of them as they connect.
+///
+/// [`on_connect`](crate::Actor::on_connect) is given one, and [`Ctx::players`](crate::Ctx::players)
+/// lists everyone connected as one apiece. What it holds is as fresh as the player's latest
+/// connect, not as what the platform says of them now: a player who changes their handle while
+/// here is heard to connect again with the new `Player` only the next time their page connects to
+/// the actor, as after a reconnect or a move, and until then the actor keeps the one it was given.
+/// A player who has left is told of again only when they come back, so a profile a game stored
+/// for them is as old as their last connect.
+///
+/// It is `#[non_exhaustive]`: a later release may tell the actor more of a player, as a field of
+/// its own, so a game reads a `Player` and never makes one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Player {
+    /// Who the player is, as every handler names them.
+    pub id: PlayerId,
+    /// What the player shows of themselves: their handle.
+    pub profile: Profile,
+}
+
+/// What a player shows of themselves, given with them as they connect
+/// ([`Player::profile`]).
 ///
 /// The platform may say more than this build reads: whatever `Profile` has no field for is
-/// ignored, so a game built today keeps working as profiles grow. Every profile has a handle, so a
-/// document without one does not read, and the lookup is answered
-/// [`Unavailable`](ProfileError::Unavailable) rather than with a blank name; a member added later
-/// takes its default when the platform leaves it out.
+/// ignored, so a game built today keeps working as profiles grow, and a member added later takes
+/// its default when the platform leaves it out. Every profile has a handle.
 ///
-/// Only the SDK makes one, from the platform's document; a test makes one with
-/// [`jamfox::test::profile`](crate::test::profile), to answer a lookup with. It serializes as that
-/// document, a map of its fields by name, which is what lets
-/// [`Reply::found`](crate::test::Reply::found) take it.
+/// Only the SDK makes one, from what the platform says; a test makes one with
+/// [`jamfox::test::profile`](crate::test::profile), to make a player with
+/// ([`World::player_as`](crate::test::World::player_as)). It serializes as a map of its fields by
+/// name, as the platform writes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Profile {
@@ -177,35 +194,138 @@ pub struct Profile {
     /// The platform guarantees its shape: 1 to 40 bytes, each a lowercase ASCII letter, a digit or
     /// a hyphen, the first a letter or a digit. A handle is also the slug of the player's personal
     /// team, which games are named under, so it keeps a slug's rule. A game may rely on it, for
-    /// instance to know a row holding a handle always fits the store. `jamfox serve`,
-    /// `jamfox::test::profile` and `jamfox::test::reply` take whatever they are told, so a test can
-    /// still hand a game another.
+    /// instance to know a row holding a handle always fits the store. `jamfox serve` and
+    /// `jamfox::test::profile` take whatever they are told, so a test can still hand a game
+    /// another.
     pub handle: String,
 }
 
-/// Why there is no [`Profile`]. A later SDK may tell more reasons apart, so a `match` needs an arm
-/// for the rest.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ProfileError {
-    /// The platform has no such player: an id nobody has, or an account that has gone. Asking
-    /// again will not change it.
-    NotFound,
-    /// The platform could not answer now, for the reason given: it failed or timed itself out,
-    /// this runtime serves no profiles, the actor already had as many requests outstanding as it
-    /// may, or the reply could not be read. Asking again later may work.
-    Unavailable(String),
+/// What the runtime carries with a player's connect, as the platform writes it: a map of sections
+/// in the SDK's own encoding, MessagePack, as it writes a struct, of which this build reads
+/// `profile` and passes over the rest, so that a section added later reaches a game built today as
+/// nothing at all.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct Document {
+    profile: Profile,
 }
 
-impl fmt::Display for ProfileError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ProfileError::NotFound => f.write_str("the platform has no such player"),
-            ProfileError::Unavailable(reason) => {
-                write!(f, "the platform could not answer: {reason}")
-            }
-        }
+/// The player `id`, as the document the runtime carried with them, `document`, says they are; or
+/// why it does not read as one: not a map, with no `profile` holding a `handle`, or with bytes
+/// after it.
+pub(crate) fn player(id: PlayerId, document: &[u8]) -> Result<Player, String> {
+    let Document { profile } = crate::encoding::from_bytes(document).map_err(|e| {
+        format!(
+            "the document of player/{id} does not read: {}",
+            crate::encoding::said(&e)
+        )
+    })?;
+    Ok(Player { id, profile })
+}
+
+/// A player whose handle is their id, `id`, as the SDK's own tests connect one.
+#[cfg(test)]
+pub(crate) fn named(id: &str) -> Player {
+    Player {
+        id: PlayerId::new(id.to_owned()).expect("a test names a player by an id"),
+        profile: Profile {
+            handle: id.to_owned(),
+        },
     }
 }
 
-impl std::error::Error for ProfileError {}
+/// The document of a player whose handle is `handle`, as the platform writes it, for the SDK's
+/// own tests.
+#[cfg(test)]
+pub(crate) fn document(handle: &str) -> Vec<u8> {
+    crate::encoding::to_bytes(&Document {
+        profile: Profile {
+            handle: handle.to_owned(),
+        },
+    })
+    .unwrap()
+}
+
+/// `value` written as MessagePack's own kinds, as a document another writer could make, for the
+/// SDK's own tests of documents the SDK would not write.
+#[cfg(test)]
+pub(crate) fn written(value: serde_json::Value) -> Vec<u8> {
+    rmp_serde::to_vec(&value).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alice() -> PlayerId {
+        PlayerId::new("alice".to_owned()).unwrap()
+    }
+
+    fn alice_as(handle: &str) -> Player {
+        Player {
+            id: alice(),
+            profile: Profile {
+                handle: handle.to_owned(),
+            },
+        }
+    }
+
+    /// The document of a player whose handle is `ada-l`, byte for byte as the platform writes
+    /// it: a map of one section, `profile`, itself a map of one member, `handle`.
+    const ADA_L: &[u8] = b"\x81\xa7profile\x81\xa6handle\xa5ada-l";
+
+    #[test]
+    fn a_document_reads_as_its_profile_and_passes_over_what_this_build_does_not_know() {
+        assert_eq!(player(alice(), ADA_L), Ok(alice_as("ada-l")));
+        let fuller = written(serde_json::json!({
+            "friends": [1, 2],
+            "profile": {"avatar": "a.png", "handle": "ada"},
+            "x": null,
+        }));
+        assert_eq!(player(alice(), &fuller), Ok(alice_as("ada")));
+    }
+
+    /// The SDK writes a document as the platform does, so a test's player is told of as a
+    /// server's would be.
+    #[test]
+    fn the_sdk_writes_a_document_byte_for_byte_as_the_platform_does() {
+        let document = Document {
+            profile: alice_as("ada-l").profile,
+        };
+        assert_eq!(crate::encoding::to_bytes(&document).unwrap(), ADA_L);
+    }
+
+    #[test]
+    fn a_document_with_no_profile_or_no_handle_or_that_is_no_map_does_not_read() {
+        let cases = [
+            (written(serde_json::json!({})), "missing field `profile`"),
+            (
+                written(serde_json::json!({"profile": {}})),
+                "missing field `handle`",
+            ),
+            (
+                written(serde_json::json!(42)),
+                "invalid type: integer `42`, expected struct Document",
+            ),
+            (
+                br#"{"profile":{"handle":"ada"}}"#.to_vec(),
+                // JSON text is no MessagePack map: its `{` is MessagePack's integer 123.
+                "invalid type: integer `123`, expected struct Document",
+            ),
+            (
+                ADA_L[..ADA_L.len() - 1].to_vec(),
+                "it ends part way through a value",
+            ),
+            (
+                [ADA_L, &[0xc0]].concat(),
+                "1 bytes are left over after the value",
+            ),
+        ];
+        for (document, why) in cases {
+            assert_eq!(
+                player(alice(), &document),
+                Err(format!("the document of player/alice does not read: {why}"))
+            );
+        }
+    }
+}

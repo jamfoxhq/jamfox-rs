@@ -1,7 +1,7 @@
 //! What handlers act with: [`Ctx`], the [`Setup`] that `start` and `resume` get, which is a `Ctx`
 //! too, and the [`Pending`] command that `on_command` either accepts or refuses with a [`Refusal`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -15,25 +15,23 @@ use crate::frame::{
 };
 use crate::persistence::Keep;
 use crate::sys::{self, Refused};
-use crate::{
-    Actor, ActorType, Misuse, Next, PlayerId, Store, Stub, Timer, encoding, kind, profiles,
-};
+use crate::{Actor, ActorType, Misuse, Next, Player, PlayerId, Store, Stub, Timer, encoding, kind};
 
-/// What a handler acts with: the clock, the players, messages, timers, the store and the platform.
+/// What a handler acts with: the clock, the players, messages, timers and the store.
 ///
 /// Only [`run`](fn@crate::run) makes one, and a handler borrows it for the event it handles.
 /// Everything it does lands at the quantum's commit, or not at all.
 ///
 /// `P` says whose it is, and so what it can do. Every handler takes the default, `&mut Ctx`, which
-/// can send and ask. `start` and `resume` take a [`Setup`], which is `Ctx<Starting>`, and cannot. A
+/// can send. `start` and `resume` take a [`Setup`], which is `Ctx<Starting>`, and cannot. A
 /// function generic over `P` takes either, and can do what both can.
 pub struct Ctx<P = Handling> {
     store: Store,
     channel: Channel,
     /// The instant stamped on the event being handled.
     event_time: SystemTime,
-    /// Everyone connected as of the event being handled.
-    players: BTreeSet<PlayerId>,
+    /// Everyone connected as of the event being handled, by id, each as their latest connect said.
+    players: BTreeMap<PlayerId, Player>,
     /// The timers this batch has set, at the instant the runtime will hold, or taken down (`None`),
     /// by name, the latter including each timer whose firing it has handled and left alone, which
     /// the commit takes down. A read looks here before the store, so that a batch reads its own
@@ -137,10 +135,9 @@ impl<P> Ctx<P> {
     }
 
     /// The instant stamped on the event being handled: when the runtime took a command, a connect
-    /// or a disconnect; the instant a timer was set for, which is `timer.at`; and for a profile,
-    /// when the platform's reply was queued for the actor, which may be well before the quantum
-    /// that hands it over. In `start` and `resume` it is the instant stamped on the start: the
-    /// instant the instance's clock starts at.
+    /// or a disconnect; and the instant a timer was set for, which is `timer.at`. In `start` and
+    /// `resume` it is the instant stamped on the start: the instant the instance's clock starts
+    /// at.
     pub fn event_time(&self) -> SystemTime {
         self.event_time
     }
@@ -148,10 +145,18 @@ impl<P> Ctx<P> {
     /// Everyone connected as of the event being handled, sorted bytewise. In
     /// [`on_connect`](Actor::on_connect) it includes the newcomer, and in
     /// [`on_disconnect`](Actor::on_disconnect) it no longer includes the leaver. In `start` and
-    /// `resume` it is everyone the actor had been told of when the start was handed over: an
-    /// actor's first start finds nobody, because every connect is still queued behind it.
-    pub fn players(&self) -> Vec<PlayerId> {
-        self.players.iter().cloned().collect()
+    /// `resume` it is everyone the actor had been told of when the start was handed over, each
+    /// with the profile they last connected with: an actor's first start finds nobody, because
+    /// every connect is still queued behind it.
+    pub fn players(&self) -> Vec<Player> {
+        self.players.values().cloned().collect()
+    }
+
+    /// The player `id` among [`players`](Ctx::players), with the profile they last connected
+    /// with, or `None` if the actor has not been told they are here: they never connected, or
+    /// they have left. It looks one player up without copying everyone.
+    pub fn player(&self, id: &PlayerId) -> Option<&Player> {
+        self.players.get(id)
     }
 
     /// Puts timer `name` at `at`, replacing any instant it stood at. An instant at or before now
@@ -344,9 +349,10 @@ impl<P> Ctx<P> {
         self.channel.handling(index as u32);
     }
 
-    /// `player` connected.
-    pub(crate) fn connected(&mut self, player: PlayerId) {
-        self.players.insert(player);
+    /// `player` connected: a newcomer, or a player who is here connecting again, whose `Player`
+    /// replaces the one the actor had.
+    pub(crate) fn connected(&mut self, player: Player) {
+        self.players.insert(player.id.clone(), player);
     }
 
     /// `player` left.
@@ -409,7 +415,7 @@ impl<P> Ctx<P> {
     }
 }
 
-/// What only the handlers' `Ctx` can do: send and ask, which a player would see.
+/// What only the handlers' `Ctx` can do: send, which a player would see.
 impl Ctx {
     /// Hands a timer's firing to `on_timer`, unless this batch has set or cancelled its name, for
     /// as many parts as the handler asks: between two, `kept` keeps the state and the quantum
@@ -521,15 +527,16 @@ impl Ctx {
     /// # use jamfox::{Ctx, PlayerId};
     /// # use serde::Serialize;
     /// #[derive(Serialize)]
-    /// struct Welcome { value: i64, players: Vec<PlayerId> }
+    /// struct Welcome { value: i64, handles: Vec<String> }
     ///
     /// #[derive(Serialize)]
     /// struct Value { value: i64 }
     ///
     /// fn welcome(ctx: &mut Ctx, player: PlayerId, value: i64) {
-    ///     // The list of players grows with the world, so the welcome may be too big to send: the
+    ///     // The list of handles grows with the world, so the welcome may be too big to send: the
     ///     // player then hears the value alone, which is a number and cannot be.
-    ///     if let Err(misuse) = ctx.send(&player, Welcome { value, players: ctx.players() }) {
+    ///     let handles = ctx.players().into_iter().map(|p| p.profile.handle).collect();
+    ///     if let Err(misuse) = ctx.send(&player, Welcome { value, handles }) {
     ///         eprintln!("{misuse}");
     ///         ctx.send(&player, Value { value }).expect("a number is never too big");
     ///     }
@@ -629,7 +636,7 @@ impl Ctx {
             return Ok(());
         }
         // The set's order is the ids', and so the addresses', which all begin `player/`.
-        let to: Vec<Address<'_>> = self.players.iter().map(|p| Address::player(p)).collect();
+        let to: Vec<Address<'_>> = self.players.keys().map(|p| Address::player(p)).collect();
         self.channel.push(&Out {
             to: &to,
             kind,
@@ -637,16 +644,6 @@ impl Ctx {
             payload: &payload,
         });
         Ok(())
-    }
-
-    /// Asks the platform who `player` is. The reply arrives later, in [`Actor::on_profile`],
-    /// about `player`, whenever the platform gives it: the runtime puts no deadline on it, though
-    /// the platform may give up and reply unavailable. A reply is lost if the server restarts or
-    /// the actor moves before it arrives. More than 256 lookups waiting for replies at once are
-    /// replied unavailable, saying so, and more than 1,024 are dropped, unreplied: a game that
-    /// asks in a loop holds a bounded number.
-    pub fn ask_profile(&mut self, player: &PlayerId) {
-        profiles::look_up(&mut self.channel, player);
     }
 }
 
@@ -766,7 +763,7 @@ fn overlaid(
     timers.into_iter().collect()
 }
 
-/// What [`Actor::start`] and [`Actor::resume`] act with: a [`Ctx`] that cannot send or ask.
+/// What [`Actor::start`] and [`Actor::resume`] act with: a [`Ctx`] that cannot send.
 ///
 /// Both run whenever the platform makes an instance, which players must not notice, so neither can
 /// do anything a player would see:
@@ -784,13 +781,6 @@ fn overlaid(
 /// # #[derive(serde::Serialize)] struct Hello;
 /// fn greet_everyone(setup: &mut Setup) {
 ///     setup.send_all(Hello);
-/// }
-/// ```
-///
-/// ```compile_fail,E0599
-/// # use jamfox::{PlayerId, Setup};
-/// fn look_up(setup: &mut Setup, player: &PlayerId) {
-///     setup.ask_profile(player);
 /// }
 /// ```
 ///
@@ -839,7 +829,7 @@ pub type Setup = Ctx<Starting>;
 /// parameter of [`Ctx`].
 pub enum Starting {}
 
-/// Whose the default [`Ctx`] is: the handlers', which can send and ask, as against a [`Setup`]. It
+/// Whose the default [`Ctx`] is: the handlers', which can send, as against a [`Setup`]. It
 /// is only ever a type parameter of [`Ctx`].
 pub enum Handling {}
 
@@ -953,7 +943,7 @@ impl<'a, A: Actor> Pending<'a, A> {
     }
 
     /// The [`Ctx`], for reading: the clock, the players, the timers and the store. Sending,
-    /// setting a timer, asking and writing wait for [`accept`](Pending::accept):
+    /// setting a timer and writing wait for [`accept`](Pending::accept):
     ///
     /// ```compile_fail,E0596
     /// # use jamfox::{Actor, Error, Manual, Pending, PlayerId, Refusal, Setup};
@@ -1213,7 +1203,7 @@ impl<P> Ctx<P> {
     pub(crate) fn unattached() -> Ctx<P> {
         let start = Start {
             at: std::time::UNIX_EPOCH,
-            players: BTreeSet::new(),
+            players: BTreeMap::new(),
             me: String::new(),
         };
         Ctx {
@@ -1319,7 +1309,7 @@ mod tests {
 
         let mut ctx: Ctx = Ctx::unattached();
         let bob = PlayerId::new("bob".to_owned()).unwrap();
-        ctx.connected(bob.clone());
+        ctx.connected(crate::player::named("bob"));
         // A str 16's marker and length, and the string: one byte more than a message may carry.
         let blob = || Blob("a".repeat(crate::PAYLOAD_LIMIT - 2));
         let misuse = Misuse::PayloadTooBig {
@@ -1578,7 +1568,7 @@ mod tests {
         ctx.send_all(Tick { count: 0 }).unwrap();
         assert!(ctx.written().is_empty(), "nobody is connected");
         for player in ["bob", "alice"] {
-            ctx.connected(PlayerId::new(player.to_owned()).unwrap());
+            ctx.connected(crate::player::named(player));
         }
         ctx.send_all(Tick { count: 1 }).unwrap();
         let tick = Out {

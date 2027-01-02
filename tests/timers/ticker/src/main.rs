@@ -129,7 +129,7 @@ fn main() {
 mod tests {
     use std::time::Duration;
 
-    use jamfox::test::{Player, World, advance, allow_crashes};
+    use jamfox::test::{Connection, World, advance, allow_crashes};
 
     use super::{Command, Report};
 
@@ -138,7 +138,7 @@ mod tests {
     /// The crash test's period, 100 us, in nanoseconds.
     const PERIOD: u64 = 100_000;
 
-    fn report(player: &Player) -> Report {
+    fn report(player: &Connection) -> Report {
         player
             .send(&Command::Report)
             .expect("the ticker ran the command");
@@ -152,11 +152,11 @@ mod tests {
         report.fired.iter().map(|&(at, _)| at).collect()
     }
 
-    fn every(player: &Player, ms: u64) {
+    fn every(player: &Connection, ms: u64) {
         every_period(player, Duration::from_millis(ms));
     }
 
-    fn every_period(player: &Player, period: Duration) {
+    fn every_period(player: &Connection, period: Duration) {
         player
             .send(&Command::Every { period })
             .expect("the ticker ran the command");
@@ -165,7 +165,9 @@ mod tests {
     #[test]
     fn a_repeating_timer_fires_every_period_as_the_clock_advances() {
         let world = World::new();
-        let alice = world.actor("ticker", "main").connect("alice");
+        let alice = world
+            .player("alice")
+            .connect(&world.actor("ticker", "main"));
         every(&alice, 1_000);
 
         advance(Duration::from_millis(3_500));
@@ -189,7 +191,7 @@ mod tests {
     fn a_repeating_timer_keeps_its_rhythm_across_evictions() {
         let world = World::new();
         let ticker = world.actor("ticker", "main");
-        let alice = ticker.connect("alice");
+        let alice = world.player("alice").connect(&ticker);
         every(&alice, 1_000);
 
         for _ in 0..4 {
@@ -211,7 +213,9 @@ mod tests {
     #[test]
     fn asking_again_while_it_stands_neither_doubles_nor_moves_it() {
         let world = World::new();
-        let alice = world.actor("ticker", "main").connect("alice");
+        let alice = world
+            .player("alice")
+            .connect(&world.actor("ticker", "main"));
         every(&alice, 1_000);
         every(&alice, 1_000);
         advance(Duration::from_millis(400));
@@ -228,7 +232,9 @@ mod tests {
     #[test]
     fn a_new_period_sets_the_tick_a_new_period_from_now() {
         let world = World::new();
-        let alice = world.actor("ticker", "main").connect("alice");
+        let alice = world
+            .player("alice")
+            .connect(&world.actor("ticker", "main"));
         every(&alice, 1_000);
         advance(Duration::from_millis(1_500));
         every(&alice, 300);
@@ -248,7 +254,7 @@ mod tests {
     fn a_cancel_stops_it_for_good() {
         let world = World::new();
         let ticker = world.actor("ticker", "main");
-        let alice = ticker.connect("alice");
+        let alice = world.player("alice").connect(&ticker);
         every(&alice, 1_000);
         advance(Duration::from_millis(1_500));
 
@@ -268,7 +274,9 @@ mod tests {
     #[test]
     fn a_crash_loses_no_firing_and_the_periods_missed_are_skipped() {
         let world = World::new();
-        let alice = world.actor("ticker", "main").connect("alice");
+        let alice = world
+            .player("alice")
+            .connect(&world.actor("ticker", "main"));
         alice
             .send(&Command::CrashOnTime { nth: 2 })
             .expect("the ticker ran the command");

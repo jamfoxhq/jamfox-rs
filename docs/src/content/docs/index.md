@@ -4,7 +4,7 @@ description: What the jamfox crate is, the dependency line that pins it, the sha
 ---
 
 The `jamfox` crate is the Rust SDK: you write each of a game's actor types with it. This reference
-covers its API, version 0.4.0, the tag `v0.4.0`. The platform's own behaviour, what happens at a
+covers its API, version 0.5.0, the tag `v0.5.0`. The platform's own behaviour, what happens at a
 limit, on a crash or to a page, is in the [guide](https://docs.jamfox.com/), and these pages link to
 it rather than repeat it.
 
@@ -14,7 +14,7 @@ Name the SDK in the workspace's `Cargo.toml` by its git address and a tag, with 
 
 ```toml
 [workspace.dependencies]
-jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.4.0" }
+jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.5.0" }
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -31,10 +31,31 @@ serde.workspace = true
 
 The SDK is edition 2024 and needs Rust 1.98 or later. You install no Rust: `jamfox build`, `jamfox
 test` and `jamfox serve` build with a toolchain of their own. Build and test with the newest
-release of the `jamfox` command: a release of the SDK may ask the runtime for something an older
-command lacks, and that command then refuses the game's actor, or the test's call, naming what it
-lacks. While the SDK's version is 0.x, a tag that could break a game's actors or its tests raises
-the minor version.
+release of the `jamfox` command: a release of the SDK may need something an older command lacks
+([Upgrading from 0.4](#upgrading-from-04)). While the SDK's version is 0.x, a tag that could break
+a game's actors or its tests raises the minor version.
+
+### Upgrading from 0.4
+
+- A player arrives with who they are: `on_connect` takes `player: &Player`, whose `id` is the
+  `PlayerId` it took before and whose `profile.handle` is the player's handle
+  ([Players and views: Player](/players/#player)). Write `player.id` where the id was used.
+- `ctx.players()` returns `Vec<Player>`, each with its profile, in `start` and `resume` too: map it
+  to `.id` where ids are wanted. `ctx.player(&id)` is the one player with that id, if they are here
+  ([Players and views: Who is here](/players/#who-is-here)).
+- `ctx.ask_profile`, `on_profile` and `ProfileError` are gone, since every profile comes with its
+  player. Delete them, and any state that held a name until a lookup answered.
+- In tests, the world makes each player, and the player connects to actors:
+  `world.player("alice").connect(&actor)` where a test wrote `actor.connect("alice")`, and
+  `world.player_as(player, &profile(handle))` for a player with a handle of their own
+  ([Testing: Player](/testing/#player)). What `connect` returns is a `Connection`, with the
+  `send`, `received` and `disconnect` the old `Player` had. `requests`, `reply`, `Request` and
+  `Reply` are gone, and so are `connect_as`, `try_connect_as`, and `connect` and `try_connect` on
+  `WorldActor`. Make a player once in a world: making them again fails the test.
+- It needs the jamfox command's release that tells an actor who its players are; with an older one,
+  an actor cannot read any player's connect, and each connect crashes the quantum, saying to
+  rebuild with the newest releases
+  ([Errors: Crashes the SDK causes](/errors/#crashes-the-sdk-causes)).
 
 ### Upgrading from 0.3
 
@@ -68,7 +89,7 @@ Its `src/main.rs` holds:
 A counter that every player shares. A player sends `Increment`, and everyone is told the new value.
 
 ```rust no_run
-use jamfox::{Actor, Ctx, Error, Main, Pending, PlayerId, Refusal, Setup, Snapshot};
+use jamfox::{Actor, Ctx, Error, Main, Pending, Player, PlayerId, Refusal, Setup, Snapshot};
 use serde::{Deserialize, Serialize};
 
 // The actor type "counter", with one actor, counter.main. Other actors send it nothing.
@@ -101,8 +122,8 @@ impl Actor for Count {
         Ok(Count::default())
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
-        ctx.send(&player, Value { value: self.value })
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
+        ctx.send(&player.id, Value { value: self.value })
             .expect("a number is never too big to send");
     }
 
@@ -130,7 +151,7 @@ fn main() {
 
 For a whole game built this way, clone the [starter](https://github.com/jamfoxhq/starter): rock,
 paper, scissors for two, with its tests. The SDK's repository has an
-[example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.4.0/example) of two actor types that
+[example](https://github.com/jamfoxhq/jamfox-rs/tree/v0.5.0/example) of two actor types that
 message each other: a lobby and the tables it opens.
 
 ## Words these pages use
@@ -164,8 +185,8 @@ game's own.
 - [Ctx and Setup](/ctx/): everything a handler can do, and what `start` and `resume` can.
 - [Commands and refusals](/commands/): the `Command` enum, how commands and messages are encoded,
   `Pending`, refusing and checking.
-- [Players and views](/players/): `PlayerId`, sending to one player or to everyone, and a view for
-  each player.
+- [Players and views](/players/): `PlayerId`, `Player` and the `Profile` a player connects with,
+  showing handles, sending to one player or to everyone, and a view for each player.
 - [State and the store](/state/): `Snapshot` and `Manual`, the store's API, and what survives a new
   instance.
 - [Actor types and keys](/actor-types/): `actor_types!`, key types, and a game of several actor
@@ -176,7 +197,6 @@ game's own.
   made.
 - [Timers](/timers/): setting, cancelling and repeating timers, and long work in parts.
 - [The clock and randomness](/clock-and-randomness/): what the clock reads, and random numbers.
-- [Asking the platform](/platform/): players' profiles.
 - [Testing](/testing/): the whole of `jamfox::test`, with a worked test for each common case.
 - [Errors](/errors/): `Error`, `Decline`, `Refusal`, `Misuse`, and the SDK's own crashes.
 - [Recipes](/recipes/): patterns games have needed.

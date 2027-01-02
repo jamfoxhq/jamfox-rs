@@ -21,7 +21,6 @@ whole quantum, and never earlier than the last quantum's. Computing does not mov
 | `on_command`, `on_message`       | when the runtime took the command or message                       |
 | `on_connect`, `on_disconnect`    | when the runtime took the arrival or the leaving                   |
 | `on_timer`                       | the instant the timer was set for, `timer.at`, however late it fired |
-| `on_profile`                     | when the platform's answer was queued, which may be well before    |
 | `start`, `resume`                | the instant the instance's clock starts at                          |
 
 Keep times in state as `SystemTime`, which a `Snapshot` state saves and reads back. An `Instant`

@@ -1,0 +1,12 @@
+# The SDK's test game for who players are: `jamfox test tests/players` builds its actor and runs its
+# tests.
+
+[actors.room]
+rust = "room"
+
+[ui]
+dir = "ui"
+
+[catalogue]
+title = "Players"
+tagline = "A game for the SDK's own tests."

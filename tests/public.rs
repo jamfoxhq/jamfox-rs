@@ -1,9 +1,8 @@
-//! The SDK's public items that need no runtime: `within`, `PlayerId`, `Misuse`, `Profile` and
-//! `ProfileError`.
+//! The SDK's public items that need no runtime: `within`, `PlayerId`, `Misuse` and `Profile`.
 
 use std::collections::BTreeMap;
 
-use jamfox::{Misuse, PlayerId, Profile, ProfileError, within};
+use jamfox::{Misuse, PlayerId, Profile, within};
 
 #[test]
 fn a_value_inside_its_range_is_within_it() {
@@ -170,18 +169,6 @@ fn a_profile_reads_what_this_build_knows_ignores_the_rest_and_needs_a_handle() {
     assert_eq!(profile.handle, "alice");
     // Every profile has a handle: one without is no profile.
     assert!(serde_json::from_str::<Profile>("{}").is_err());
-}
-
-#[test]
-fn why_there_is_no_profile_reads_as_a_sentence() {
-    assert_eq!(
-        ProfileError::NotFound.to_string(),
-        "the platform has no such player"
-    );
-    assert_eq!(
-        ProfileError::Unavailable("it is down for maintenance".to_owned()).to_string(),
-        "the platform could not answer: it is down for maintenance"
-    );
 }
 
 #[test]

@@ -4,13 +4,13 @@
 use std::fmt::Display;
 
 use crate::frame::{
-    ACTOR, ACTOR_SERVICE, CONNECT, Channel, DISCONNECT, FAILED, FIRED, JAMFOX, Message, PLAYER,
-    REBUILD, REFUSED, Reader, START, STUBS, TIMERS, UNDELIVERED,
+    ACTOR, CONNECT, Channel, DISCONNECT, FAILED, FIRED, JAMFOX, Message, PLAYER, REBUILD, REFUSED,
+    Reader, START, STUBS, TIMERS, UNDELIVERED,
 };
 use crate::persistence::Keep;
 use crate::{
     Actor, ActorType, Ctx, Decline, Pending, PlayerId, Reason, Refusal, Setup, Stub, Timer,
-    Unhandled, command, profiles,
+    Unhandled, command,
 };
 
 /// Runs `A` for as long as the instance lives. `main` calls it and does nothing else.
@@ -175,8 +175,6 @@ fn dispatch<A: Actor>(
         Some((ACTOR, _)) => from_actor(state, ctx, &message),
         Some((JAMFOX, STUBS)) => from_stubs(state, ctx, &message),
         Some((JAMFOX, TIMERS)) => from_timers(state, ctx, kept, &message),
-        Some((JAMFOX, profiles::SERVICE)) => from_profiles(state, ctx, &message),
-        Some((JAMFOX, ACTOR_SERVICE)) => from_actor_service(&message),
         Some((JAMFOX, _)) => disagree(format_args!(
             "a message came from {:?}, a service this build takes nothing from",
             message.from
@@ -255,25 +253,6 @@ fn answer_refusal(ctx: &mut Ctx, refusal: &Refusal, what: &str) {
     ctx.refuse(&refusal.reason);
 }
 
-/// A message from `jamfox/actor`, which replies to nothing this build sends it: a runtime that
-/// knows `End` and not `Answer` takes an answer for a request of a kind it does not know, and
-/// replies `Unavailable` a batch later. Every refusal and failure would then reach its sender as
-/// taken, so the actor crashes, saying to update the `jamfox` command, rather than carry on as if
-/// its answers had been heard. The answer that met the old runtime first was already taken.
-fn from_actor_service(message: &Message) {
-    if message.kind == crate::profiles::UNAVAILABLE {
-        eprintln!("jamfox: {OLD_RUNTIME}");
-        std::process::abort();
-    }
-    unknown(&message.kind, &message.from);
-}
-
-/// What an actor built with this SDK says on a runtime from before `Answer`, and what to do.
-const OLD_RUNTIME: &str = "the runtime running this actor is older than its SDK: it does not know \
-     Answer, the message the SDK tells it what came of a command with, so a command this actor \
-     refused or could not run was taken as handled; update the jamfox command to its latest \
-     release";
-
 /// An `Undelivered` from `jamfox/stubs`: one of this actor's messages will never be delivered,
 /// which reaches `on_unhandled`.
 fn undelivered<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
@@ -312,7 +291,11 @@ fn undelivered<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
 
 /// A message from `jamfox/stubs`: a peer arriving or leaving, of which a player's reaches the
 /// actor and any other's is passed over, or one of the actor's messages never to be delivered. The
-/// start comes only first, and [`Channel::open`](crate::frame::Channel::open) takes it.
+/// start comes only first, and [`Channel::open`](crate::frame::Channel::open) takes it. A player
+/// arrives with their document, which the runtime always gives for a player; a connect that
+/// carries none, or one that does not read, crashes the quantum (see [`unreadable_player`]), while
+/// one whose peer does not read is said on stderr as any message that does not read is, and
+/// reaches no handler.
 fn from_stubs<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
     if message.kind == UNDELIVERED {
         return undelivered(state, ctx, message);
@@ -333,11 +316,15 @@ fn from_stubs<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
     let Some(player) = peer else {
         return;
     };
-    ctx.handling(message.at);
     if arrived {
+        let player = fields
+            .document(&player)
+            .unwrap_or_else(|why| unreadable_player(message, &why));
+        ctx.handling(message.at);
         ctx.connected(player.clone());
-        state.on_connect(ctx, player);
+        state.on_connect(ctx, &player);
     } else {
+        ctx.handling(message.at);
         ctx.disconnected(&player);
         state.on_disconnect(ctx, player);
     }
@@ -364,23 +351,6 @@ fn from_timers<A: Actor>(state: &mut A, ctx: &mut Ctx, kept: &mut Kept<A>, messa
     ctx.fire(state, Timer { name, at: set_for }, kept);
 }
 
-/// A reply from `jamfox/profiles`, about the player its meta names.
-fn from_profiles<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
-    let Some(player) = profiles::about(&message.meta) else {
-        return disagree(format_args!(
-            "a reply came from jamfox/profiles about {:?}, which is no player",
-            String::from_utf8_lossy(&message.meta)
-        ));
-    };
-    // When the reply was queued for this actor, which may be well before this quantum.
-    ctx.handling(message.at);
-    state.on_profile(
-        ctx,
-        player,
-        profiles::reply(&message.kind, &message.payload),
-    );
-}
-
 /// Says that a runtime service sent a kind of message this build does not know.
 fn unknown(kind: &str, from: &str) {
     disagree(format_args!(
@@ -404,6 +374,21 @@ fn disagree(what: impl Display) {
     eprintln!("jamfox: {what}; {REBUILD}");
 }
 
+/// Crashes the quantum over a `Connect` whose player this build cannot read, so that the fault is
+/// loud at once and nothing the quantum did commits. Passing over it, as over other frames this
+/// build cannot read, let the actor run on with a player it was never told of until its next start
+/// failed. The runtime hands the connect over again alone, and once it crashes alone drops it and
+/// counts the player as here, so every later start lists them, does not read, and fails until the
+/// game is rebuilt.
+fn unreadable_player(message: &Message, why: &str) -> ! {
+    panic!(
+        "jamfox: a {} from {} could not be read: {why}; the runtime tells of a player in a way \
+         this build does not read, so rebuild the game with the newest releases of the SDK and \
+         the jamfox command",
+        message.kind, message.from
+    )
+}
+
 /// Fails the start: says why on stderr and traps, so that nothing the start did commits.
 pub(crate) fn fail_start(why: impl Display) -> ! {
     eprintln!("jamfox: start failed: {why}");
@@ -417,7 +402,7 @@ mod tests {
     use super::*;
     use crate::encoding;
     use crate::frame::{Address, Out, Payload, answer, time};
-    use crate::{Error, Manual, Next, Profile, ProfileError};
+    use crate::{Error, Manual, Next, Player};
 
     /// An actor type that writes down every handler call.
     #[derive(Default)]
@@ -433,6 +418,7 @@ mod tests {
         Arm { name: String },
         Quiet,
         End,
+        Who,
     }
 
     #[derive(Serialize)]
@@ -454,7 +440,7 @@ mod tests {
         let players = ctx.players();
         players
             .iter()
-            .map(PlayerId::as_str)
+            .map(|player| format!("{} ({})", player.id, player.profile.handle))
             .collect::<Vec<_>>()
             .join(",")
     }
@@ -509,14 +495,26 @@ mod tests {
                 Command::Arm { name } => state.accept().1.set_timer(&name, time(9)),
                 Command::Quiet => {}
                 Command::End => state.accept().1.end(),
+                Command::Who => {
+                    let (log, ctx) = state.accept();
+                    let who = ctx.player(&player).map_or_else(
+                        || "nobody here".to_owned(),
+                        |here| format!("{} ({})", here.id, here.profile.handle),
+                    );
+                    log.seen.push(format!("{player} is {who}"));
+                }
             }
             Ok(())
         }
 
-        fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
+        fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
             let at = ctx.event_time();
-            self.seen
-                .push(format!("{player} connected at {at:?}, to {}", names(ctx)));
+            self.seen.push(format!(
+                "{} as {} connected at {at:?}, to {}",
+                player.id,
+                player.profile.handle,
+                names(ctx)
+            ));
         }
 
         fn on_disconnect(&mut self, ctx: &mut Ctx, player: PlayerId) {
@@ -533,16 +531,6 @@ mod tests {
                 ctx.set_timer("again", time(20));
             }
             Next::Done
-        }
-
-        fn on_profile(
-            &mut self,
-            ctx: &mut Ctx,
-            player: PlayerId,
-            profile: Result<Profile, ProfileError>,
-        ) {
-            let at = ctx.event_time();
-            self.seen.push(format!("{player} is {profile:?} at {at:?}"));
         }
     }
 
@@ -580,8 +568,21 @@ mod tests {
         command_with(from, b"", kind, payload)
     }
 
+    /// The document of a player whose handle is `handle`, as the platform writes it.
+    fn document(handle: &str) -> Vec<u8> {
+        crate::player::document(handle)
+    }
+
+    /// A connect of `player`, whose handle is their id.
     fn connect(player: &str, at: u64) -> Result<Message, String> {
-        let payload = Payload::default().text(&format!("player/{player}"));
+        connect_as(player, player, at)
+    }
+
+    /// A connect of `player`, whose handle is `handle`.
+    fn connect_as(player: &str, handle: &str, at: u64) -> Result<Message, String> {
+        let payload = Payload::default()
+            .text(&format!("player/{player}"))
+            .bytes(&document(handle));
         Ok(message("jamfox/stubs", "Connect", at, b"", payload))
     }
 
@@ -594,11 +595,6 @@ mod tests {
     fn fired(name: &str) -> Result<Message, String> {
         let payload = Payload::default().text(name).u64(2);
         Ok(message("jamfox/timers", "Fired", 3, b"", payload))
-    }
-
-    /// A reply from `jamfox/profiles` about `meta`, queued at `at`.
-    fn replied(meta: &[u8], at: u64, kind: &str, payload: Payload) -> Result<Message, String> {
-        Ok(message("jamfox/profiles", kind, at, meta, payload))
     }
 
     /// `out` as the outbox holds it.
@@ -774,23 +770,11 @@ mod tests {
             failed(
                 5,
                 "the game could not read this command: no handler for command Fly; this game \
-                 takes Say, Refuse, Late, Arm, Quiet, End",
+                 takes Say, Refuse, Late, Arm, Quiet, End, Who",
             ),
             refused(6, "six"),
         ];
         assert_eq!(written, answers.concat());
-    }
-
-    /// A reply from `jamfox/actor` is one a runtime from before `Answer` gives, which this build
-    /// cannot run on; anything else from it is a disagreement, said on stderr, and the batch goes on.
-    #[test]
-    fn a_message_from_jamfox_actor_but_unavailable_is_a_disagreement() {
-        let (seen, written) = handle(vec![
-            Ok(message("jamfox/actor", "Ended", 1, b"", Payload::default())),
-            command("bob", "Say", r#"{"text":"after"}"#),
-        ]);
-        assert_eq!(seen, ["bob said after"]);
-        assert_eq!(written, to("bob", "Said", b"", &mp(r#"{"text":"after"}"#)));
     }
 
     /// Every payload the runtime writes, as this build knows it.
@@ -800,7 +784,7 @@ mod tests {
                 "jamfox/stubs",
                 "Connect",
                 b"",
-                Payload::default().text("player/bob").u64(3),
+                Payload::default().text("player/bob").bytes(&document("bo")),
             ),
             (
                 "jamfox/stubs",
@@ -823,19 +807,6 @@ mod tests {
                 "Fired",
                 b"",
                 Payload::default().text("t").u64(2),
-            ),
-            (
-                "jamfox/profiles",
-                "Found",
-                b"bob",
-                Payload::default().bytes(br#"{"handle":"bo"}"#),
-            ),
-            ("jamfox/profiles", "NotFound", b"bob", Payload::default()),
-            (
-                "jamfox/profiles",
-                "Unavailable",
-                b"bob",
-                Payload::default().text("later"),
             ),
         ]
     }
@@ -915,9 +886,12 @@ mod tests {
         assert_eq!(
             seen,
             [
-                format!("bob connected at {:?}, to bob", time(5)),
-                format!("alice connected at {:?}, to alice,bob", time(6)),
-                "bob left alice".to_owned(),
+                format!("bob as bob connected at {:?}, to bob (bob)", time(5)),
+                format!(
+                    "alice as alice connected at {:?}, to alice (alice),bob (bob)",
+                    time(6)
+                ),
+                "bob left alice (alice)".to_owned(),
             ]
         );
         assert!(written.is_empty());
@@ -927,6 +901,166 @@ mod tests {
     fn a_connect_is_handled_every_time_it_comes() {
         let (seen, _) = handle(vec![connect("bob", 5), connect("bob", 5)]);
         assert_eq!(seen.len(), 2);
+    }
+
+    /// A player's document reaches `on_connect` as their `Player`, whatever else it holds: a
+    /// section, or a member of the profile, this build does not know is passed over.
+    #[test]
+    fn a_connect_reaches_on_connect_as_the_player_its_document_says() {
+        let fuller = Payload::default()
+            .text("player/carol")
+            .bytes(&crate::player::written(serde_json::json!({
+                "friends": ["bob"],
+                "profile": {"avatar": "c.png", "handle": "cee"},
+            })));
+        let (seen, written) = handle(vec![
+            connect_as("bob", "bo-1", 5),
+            Ok(message("jamfox/stubs", "Connect", 6, b"", fuller)),
+        ]);
+        assert_eq!(
+            seen,
+            [
+                format!("bob as bo-1 connected at {:?}, to bob (bo-1)", time(5)),
+                format!(
+                    "carol as cee connected at {:?}, to bob (bo-1),carol (cee)",
+                    time(6)
+                ),
+            ]
+        );
+        assert!(written.is_empty());
+    }
+
+    /// A player who is here connecting again with another profile, who changed their handle say,
+    /// is that player from then on, in `on_connect` and in `ctx.players()`, and is still one
+    /// player.
+    #[test]
+    fn a_second_connect_replaces_the_players_profile() {
+        let (seen, _) = handle(vec![
+            connect_as("bob", "bo", 5),
+            connect("alice", 6),
+            connect_as("bob", "robert", 7),
+            disconnect("alice", 8),
+        ]);
+        assert_eq!(
+            seen,
+            [
+                format!("bob as bo connected at {:?}, to bob (bo)", time(5)),
+                format!(
+                    "alice as alice connected at {:?}, to alice (alice),bob (bo)",
+                    time(6)
+                ),
+                format!(
+                    "bob as robert connected at {:?}, to alice (alice),bob (robert)",
+                    time(7)
+                ),
+                "alice left bob (robert)".to_owned(),
+            ]
+        );
+    }
+
+    /// `ctx.player` finds the sender among the players by id, with the profile of their latest
+    /// connect, and finds nobody for a player who never connected or has left.
+    #[test]
+    fn a_player_is_found_by_id_only_while_here() {
+        let (seen, _) = handle(vec![
+            command("carol", "Who", ""),
+            connect_as("bob", "bo", 2),
+            connect("alice", 3),
+            command("bob", "Who", ""),
+            connect_as("bob", "robert", 4),
+            command("bob", "Who", ""),
+            disconnect("bob", 5),
+            command("bob", "Who", ""),
+            command("alice", "Who", ""),
+        ]);
+        assert_eq!(
+            seen[..],
+            [
+                "carol is nobody here".to_owned(),
+                format!("bob as bo connected at {:?}, to bob (bo)", time(2)),
+                format!(
+                    "alice as alice connected at {:?}, to alice (alice),bob (bo)",
+                    time(3)
+                ),
+                "bob is bob (bo)".to_owned(),
+                format!(
+                    "bob as robert connected at {:?}, to alice (alice),bob (robert)",
+                    time(4)
+                ),
+                "bob is bob (robert)".to_owned(),
+                "bob left alice (alice)".to_owned(),
+                "bob is nobody here".to_owned(),
+                "alice is alice (alice)".to_owned(),
+            ]
+        );
+    }
+
+    /// Another realm's peer in a connect is passed over whatever follows it, and the batch goes
+    /// on.
+    #[test]
+    fn a_connect_of_another_realms_peer_reaches_no_handler() {
+        let (seen, written) = handle(vec![
+            Ok(message(
+                "jamfox/stubs",
+                "Connect",
+                1,
+                b"",
+                Payload::default().text("actor/lobby.main").raw(b"??"),
+            )),
+            connect("alice", 2),
+        ]);
+        assert_eq!(
+            seen,
+            [format!(
+                "alice as alice connected at {:?}, to alice (alice)",
+                time(2)
+            )]
+        );
+        assert!(written.is_empty());
+    }
+
+    /// A connect of a player with no document crashes the quantum, so that nothing before it in
+    /// the batch commits and the runtime does not take the player to be here.
+    #[test]
+    #[should_panic(
+        expected = "jamfox: a Connect from jamfox/stubs could not be read: its document is cut \
+                    short; the runtime tells of a player in a way this build does not read, so \
+                    rebuild the game with the newest releases of the SDK and the jamfox command"
+    )]
+    fn a_connect_with_no_document_crashes() {
+        handle(vec![
+            connect("alice", 1),
+            Ok(message(
+                "jamfox/stubs",
+                "Connect",
+                2,
+                b"",
+                Payload::default().text("player/bob"),
+            )),
+        ]);
+    }
+
+    /// A connect whose document does not read as a player's crashes the quantum too, saying why.
+    #[test]
+    #[should_panic(
+        expected = "jamfox: a Connect from jamfox/stubs could not be read: the document of \
+                    player/bob does not read: missing field `handle`; the runtime tells of a player \
+                    in a way this build does not read, so rebuild the game with the newest releases \
+                    of the SDK and the jamfox command"
+    )]
+    fn a_connect_whose_document_does_not_read_crashes() {
+        let payload = Payload::default()
+            .text("player/bob")
+            .bytes(&crate::player::written(serde_json::json!({
+                "profile": {"name": "bo"},
+            })));
+        handle(vec![Ok(message(
+            "jamfox/stubs",
+            "Connect",
+            1,
+            b"",
+            payload,
+        ))]);
     }
 
     #[test]
@@ -1022,7 +1156,7 @@ mod tests {
         let unknown = failed(
             0,
             "the game could not read this command: no handler for command Bogus; this game takes \
-             Say, Refuse, Late, Arm, Quiet, End",
+             Say, Refuse, Late, Arm, Quiet, End, Who",
         );
         let undecodable = failed(
             1,
@@ -1085,44 +1219,10 @@ mod tests {
         assert_eq!(written, set("t", 9));
     }
 
-    /// A reply carries its lookup's meta back, so it reaches `on_profile` about the player its
-    /// lookup was about with nothing kept between the two, which is what lets an instance that
-    /// never asked handle it, in whatever order the replies come. Its handler is told when the
-    /// reply was queued.
-    #[test]
-    fn a_profile_reply_reaches_on_profile_about_the_player_its_meta_names() {
-        let (seen, written) = handle(vec![
-            replied(
-                b"bob",
-                4,
-                "Found",
-                Payload::default().bytes(br#"{"handle":"bo"}"#),
-            ),
-            replied(b"alice", 5, "NotFound", Payload::default()),
-            replied(
-                b"carol",
-                6,
-                "Unavailable",
-                Payload::default().text("too slow"),
-            ),
-        ]);
-        assert_eq!(
-            seen,
-            [
-                format!(r#"bob is Ok(Profile {{ handle: "bo" }}) at {:?}"#, time(4)),
-                format!("alice is Err(NotFound) at {:?}", time(5)),
-                format!(r#"carol is Err(Unavailable("too slow")) at {:?}"#, time(6)),
-            ]
-        );
-        assert!(written.is_empty());
-    }
-
     /// Messages this build cannot have been sent, one of each kind, and then a command.
     fn disagreements() -> Vec<Result<Message, String>> {
         let long = "x".repeat(65);
         vec![
-            replied(b"", 1, "Found", Payload::default().bytes(b"{}")),
-            replied(&[0xFF], 1, "NotFound", Payload::default()),
             Ok(message(
                 "jamfox/stubs",
                 "Start",
@@ -1143,6 +1243,14 @@ mod tests {
                 b"",
                 Payload::default(),
             )),
+            Ok(message(
+                "jamfox/profiles",
+                "Found",
+                1,
+                b"bob",
+                Payload::default().bytes(b"{}"),
+            )),
+            Ok(message("jamfox/actor", "Ended", 1, b"", Payload::default())),
             Err("an inbox frame could not be read: its kind is cut short".to_owned()),
             command("bob", "Say", r#"{"text":"after"}"#),
         ]
@@ -1231,8 +1339,6 @@ mod tests {
             [
                 "jamfox: a message from \"elsewhere/x\", which this build takes no messages from"
                     .to_owned(),
-                line("a reply came from jamfox/profiles about \"\", which is no player"),
-                line("a reply came from jamfox/profiles about \"\u{FFFD}\", which is no player"),
                 line("jamfox/stubs sent a second Start"),
                 line(
                     "jamfox/stubs sent a message of kind \"Pause\", which this build does not know"
@@ -1251,61 +1357,16 @@ mod tests {
                      1 to 64"
                 ),
                 line("a Connect from jamfox/stubs could not be read: its peer is cut short"),
+                line(
+                    "a message came from \"jamfox/profiles\", a service this build takes nothing \
+                     from"
+                ),
+                line(
+                    "a message came from \"jamfox/actor\", a service this build takes nothing \
+                     from"
+                ),
                 line("an inbox frame could not be read: its kind is cut short"),
             ]
-        );
-    }
-
-    /// `Unavailable` from `jamfox/actor` is how a runtime from before `Answer` answers one, so the
-    /// actor crashes saying to update the `jamfox` command. It aborts, so this test starts this
-    /// test binary again for itself alone, as the one above does. Not on wasm32-wasip1.
-    #[cfg(not(target_os = "wasi"))]
-    #[test]
-    fn unavailable_from_jamfox_actor_crashes_saying_to_update_the_jamfox_command() {
-        const OLD: &str = "JAMFOX_SDK_TEST_OLD_RUNTIME";
-        if std::env::var_os(OLD).is_some() {
-            let unavailable = Payload::default().text("no such kind");
-            handle(vec![Ok(message(
-                "jamfox/actor",
-                "Unavailable",
-                1,
-                b"",
-                unavailable,
-            ))]);
-            return;
-        }
-        let me = std::env::current_exe().expect("a test knows where its binary is");
-        // The abort would otherwise leave a core file wherever the system writes them, often the
-        // directory the tests run in, so on Unix the binary runs through a shell that sets the
-        // core size limit to 0 first.
-        #[cfg(unix)]
-        let mut run = {
-            let mut sh = std::process::Command::new("sh");
-            sh.args(["-c", "ulimit -c 0 && exec \"$0\" \"$@\""]).arg(me);
-            sh
-        };
-        #[cfg(not(unix))]
-        let mut run = std::process::Command::new(me);
-        let run = run
-            .args([
-                "--exact",
-                "run::tests::unavailable_from_jamfox_actor_crashes_saying_to_update_the_jamfox_command",
-                "--nocapture",
-            ])
-            .env(OLD, "1")
-            .output()
-            .expect("the test binary runs");
-
-        assert!(!run.status.success(), "{run:?}");
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert!(
-            stderr.contains(
-                "jamfox: the runtime running this actor is older than its SDK: it does not know \
-                 Answer, the message the SDK tells it what came of a command with, so a command \
-                 this actor refused or could not run was taken as handled; update the jamfox \
-                 command to its latest release"
-            ),
-            "{stderr}"
         );
     }
 

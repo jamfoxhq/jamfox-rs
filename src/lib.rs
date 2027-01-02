@@ -7,7 +7,7 @@
 //!
 //! ```no_run
 //! use jamfox::{
-//!     Actor, Ctx, Error, Next, Pending, PlayerId, Refusal, Setup, Snapshot, Timer, within,
+//!     Actor, Ctx, Error, Next, Pending, Player, PlayerId, Refusal, Setup, Snapshot, Timer, within,
 //! };
 //! use serde::{Deserialize, Serialize};
 //! use std::time::Duration;
@@ -23,7 +23,8 @@
 //! #[derive(Serialize)]
 //! struct Welcome {
 //!     value: i64,
-//!     players: Vec<PlayerId>,
+//!     /// The handle of everyone here, the newcomer among them.
+//!     handles: Vec<String>,
 //!     greeting: String,
 //! }
 //!
@@ -93,15 +94,15 @@
 //!         Ok(())
 //!     }
 //!
-//!     fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
+//!     fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
 //!         let welcome = Welcome {
 //!             value: self.value,
-//!             players: ctx.players(),
+//!             handles: ctx.players().into_iter().map(|p| p.profile.handle).collect(),
 //!             greeting: self.greeting.clone(),
 //!         };
-//!         // The players' list and the greeting can grow past what a message may carry, and the
+//!         // The handles and the greeting can grow past what a message may carry, and the
 //!         // player then misses the welcome rather than the actor crashing: the error says why.
-//!         if let Err(misuse) = ctx.send(&player, welcome) {
+//!         if let Err(misuse) = ctx.send(&player.id, welcome) {
 //!             eprintln!("the welcome was not sent: {misuse}");
 //!         }
 //!     }
@@ -133,26 +134,26 @@
 //!
 //! ```toml
 //! [dependencies]
-//! jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.4.0" }
+//! jamfox = { git = "https://github.com/jamfoxhq/jamfox-rs", tag = "v0.5.0" }
 //! serde = { version = "1", features = ["derive"] }
 //! ```
 //!
 //! # Events, quanta and commits
 //!
-//! The runtime hands an actor events in batches: a player connecting or leaving, a command, a timer
-//! coming due, the platform's reply to something the actor asked it. The SDK calls the handler for
-//! each, in order. A batch is one quantum, and a quantum commits as a whole when its last handler
-//! returns: the store's writes, the timers set and cancelled, the messages, what came of each
-//! command it handled, and what it asked the platform. A crash commits none of it. A crash is a panic, a trap, a
+//! The runtime hands an actor events in batches: a player connecting or leaving, a command, another
+//! actor's message, a timer coming due. The SDK calls the handler for each, in order. A batch is
+//! one quantum, and a quantum commits as a whole when its last handler returns: the store's writes,
+//! the timers set and cancelled, the messages, and what came of each command it handled. A crash
+//! commits none of it. A crash is a panic, a trap, a
 //! quantum that uses up its fuel or sends more than one quantum may hold, a call the runtime
 //! refuses, such as a sleep, or a fault jamfox does not classify.
 //!
 //! A crash does not lose its batch. When it leaves several events of the batch unfinished, the
-//! commands, connects, disconnects and replies among them are handed to the next instance again,
+//! commands, connects and disconnects among them are handed to the next instance again,
 //! each in a quantum of its own, so that one which crashes again does so alone; and one that
 //! crashes as the only event of its batch left unfinished is dropped, the first time or when it is
 //! tried again alone. A dropped command's player is told so in the reply their page was waiting
-//! for, and a dropped connect, disconnect or reply to [`Ctx::ask_profile`] is simply gone. A
+//! for, and a dropped connect or disconnect is simply gone. A
 //! timer's firing is never dropped: its timer stands until a commit finishes it, so the firings the
 //! batch had not finished come back further off, each alone as the other events are, so that one
 //! whose handler always crashes does not keep the others from running. The exception is one
@@ -163,14 +164,14 @@
 //!
 //! A store that fails under a quantum, in a read, a write or the commit, commits none of it either
 //! but loses nothing at first. The runtime takes the failure as none of the batch's doing and keeps
-//! its commands, connects, disconnects and replies, even one that is the only unfinished event of
+//! its commands, connects and disconnects, even one that is the only unfinished event of
 //! its batch. About a second later it starts a new instance, and once that start passes, the
 //! instance is handed them again, each alone, as after a crash, and one the store fails again is
 //! tried again about a second after that. A store that fails the start too holds them, unhandled,
 //! for as long as it fails. But a store that fails only on what one event touches, a damaged page
 //! under its key, say, lets every start pass and fails every try, and would hold that event, and
-//! everything queued behind it, for ever. So each try counts against the commands, connects,
-//! disconnects and replies it held, crashes counted with the store's failures, and one that has
+//! everything queued behind it, for ever. So each try counts against the commands, connects and
+//! disconnects it held, crashes counted with the store's failures, and one that has
 //! failed five times is dropped as one that crashes alone is: a store that keeps failing tries an
 //! event five times at most, the fifth try about four seconds after the first for an event with
 //! nothing queued ahead of it. The batch's timer firings go as after a crash: they come back
@@ -216,11 +217,12 @@
 //!   it and every later instance restores it. For a [`Manual`] actor, of which the SDK saves
 //!   nothing, it is every instance.
 //! - [`Actor::resume`] runs on every instance, once the state exists.
-//! - Neither can send a message or ask the platform anything, because each runs
+//! - Neither can send a message, because each runs
 //!   when an instance is made, which players must not see. [`Setup`] has no way to.
 //! - Connected players stay connected across instances, and [`Ctx::players`] says who they are.
-//!   The platform records who the actor has been told of in its store, so an actor made again,
-//!   after a restart say, first hears each of them leave who is no longer there.
+//!   The platform records who the actor has been told of, with each one's profile, in its store, so
+//!   an actor made again, after a restart say, first hears each of them leave who is no longer
+//!   there.
 //!
 //! # Commands and refusals
 //!
@@ -238,9 +240,7 @@
 //! reaches `on_command`, and is answered as one that did not run, with a sentence saying why,
 //! which the page's `send` fails with; so is every command queued for an actor that has ended.
 //! Either way the rest of the batch runs on. Another actor's message is answered the same, and its
-//! sender hears of a refusal or a failure in [`Actor::on_unhandled`]. An actor built with this SDK
-//! needs a runtime that takes these answers: on an older `jamfox` command it crashes at the first
-//! one, saying to update it.
+//! sender hears of a refusal or a failure in [`Actor::on_unhandled`].
 //!
 //! # Too big to store or send
 //!
@@ -299,14 +299,14 @@
 //! state, and what grows is kept as rows of its own. Binary data is smaller in a field marked
 //! [`jamfox::bytes`](bytes).
 //!
-//! # Asking the platform
+//! # Who a player is
 //!
-//! [`Ctx::ask_profile`] asks who a player is, and the reply arrives later, in
-//! [`Actor::on_profile`], on whichever instance is alive by then, whenever the platform gives it:
-//! the runtime puts no deadline on a reply, though the platform may give up and reply unavailable.
-//! A reply can be lost if the server restarts or the actor moves before it arrives, so a game that
-//! needs it asks again. A lookup made while 256 are waiting for replies is replied unavailable at
-//! once, and one made while 1,024 are waiting is dropped.
+//! A player connects as a [`Player`]: their [`PlayerId`], and the [`Profile`] the platform gives
+//! with them, whose [`handle`](Profile::handle) is what a game shows. [`Actor::on_connect`] is
+//! given it, and [`Ctx::players`] lists everyone here so, in every instance, with nothing for the
+//! game to ask or keep. A profile is as fresh as the player's latest connect: one that changes
+//! while the player is here reaches the actor the next time their page connects to it, as a
+//! connect again with the new one.
 //!
 //! # What an actor's state should not hold
 //!
@@ -333,7 +333,8 @@
 //! The SDK's own lines on stderr begin `jamfox: `. They say why a start failed, or what the runtime
 //! handed over that this build cannot read or does not take: a frame that does not read, or a
 //! message from a sender, or of a kind, it does not know. The SDK passes over such a message and
-//! handles the rest of its batch. When the runtime can only have sent it because the two disagree,
+//! handles the rest of its batch, save a player's connect whose profile does not read, which
+//! crashes the quantum. When the runtime can only have sent it because the two disagree,
 //! the line advises rebuilding the game against the runtime; a message from another realm than the
 //! runtime's, the players' and the actors' is said without that advice.
 //!
@@ -354,7 +355,6 @@ mod kind;
 mod misuse;
 mod persistence;
 mod player;
-mod profiles;
 #[cfg(doctest)]
 mod reference;
 #[allow(unsafe_code)]
@@ -386,7 +386,7 @@ pub use key::{Main, unique_key};
 pub use kind::{KIND_LIMIT, PAYLOAD_LIMIT};
 pub use misuse::Misuse;
 pub use persistence::{Manual, Persistence, Snapshot};
-pub use player::{PlayerId, Profile, ProfileError};
+pub use player::{Player, PlayerId, Profile};
 pub use run::run;
 pub use store::Store;
 pub use stub::{ActorType, AnyType, Nothing, Reason, Stub, Unhandled};
@@ -583,7 +583,7 @@ pub trait Actor: Sized + 'static {
 
     /// How many events a quantum takes at most: the batch the SDK asks the runtime for. `u32::MAX`,
     /// the default, takes everything queued that fits. A crash that leaves several events of a
-    /// batch unfinished has the commands, connects, disconnects and replies among them handed over
+    /// batch unfinished has the commands, connects and disconnects among them handed over
     /// again, each alone, so that only one that crashes alone is dropped, and the timers' firings
     /// among them come back further off, each alone too; `1` gives each event a quantum of its own
     /// from the start, which spares the others that second run, at the cost of a commit for every
@@ -637,7 +637,7 @@ pub trait Actor: Sized + 'static {
     ///
     /// It rebuilds what is not saved, such as `#[serde(skip)]` fields and data read from the
     /// game's assets, which a deploy may change, and arms what a new version needs, guarded by
-    /// `if setup.timer(..).is_none()`. It cannot send or ask, because it runs whenever the
+    /// `if setup.timer(..).is_none()`. It cannot send, because it runs whenever the
     /// platform makes an instance, which players must not notice. An `Err` fails the start as
     /// `start`'s does.
     fn resume(&mut self, setup: &mut Setup) -> Result<(), Error> {
@@ -687,16 +687,21 @@ pub trait Actor: Sized + 'static {
         eprintln!("jamfox: a {kind} sent to {to} did not run: {why}");
     }
 
-    /// `player` connected. [`Ctx::players`] already includes them.
+    /// `player` connected: their id, and the profile the platform gives with them, whose handle is
+    /// what to show. [`Ctx::players`] already includes them, as `player`.
     ///
-    /// It runs when the player arrives, and when their client comes back having missed messages, as
-    /// when its connection or the server holding the actor changed under them: send whatever brings
-    /// them up to date, usually their whole view. A client that comes back having missed nothing,
-    /// while the player is still here, is not told of. If its quantum crashes, the player stays connected: it
-    /// runs again alone if it shared the quantum with other events, and if it crashes alone the
-    /// connect is dropped and it does not run again for it, the next instance's start listing the
-    /// player instead.
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {}
+    /// It runs when the player arrives, and again for a player who is here when their client comes
+    /// back having missed messages, as when its connection or the server holding the actor changed
+    /// under them, or when it comes back with a profile that differs from the one the actor was
+    /// given, the player having changed their handle, say: send whatever brings them up to date,
+    /// usually their whole view, and take the profile as the player's from then on. A client that
+    /// comes back having missed nothing, with the same profile, while the player is still here, is
+    /// not told of; but it may run again with a `Player` equal to the one the actor holds, so it
+    /// says the player's page needs bringing up to date, not that anything about them changed. If its quantum crashes, the player stays connected: it runs again alone if it
+    /// shared the quantum with other events, and if it crashes alone the connect is dropped and it
+    /// does not run again for it, the next instance's start listing the player instead, with the
+    /// profile the connect carried.
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {}
 
     /// `player` left. [`Ctx::players`] no longer includes them.
     ///
@@ -809,17 +814,5 @@ pub trait Actor: Sized + 'static {
     /// ```
     fn on_timer(&mut self, ctx: &mut Ctx, timer: Timer) -> Next {
         Next::Done
-    }
-
-    /// The platform's reply to [`Ctx::ask_profile`] about `player`, on whichever instance is alive
-    /// when it arrives. A reply is lost if the server restarts or the actor moves before it
-    /// arrives, so a game that needs it asks again. [`Ctx::event_time`] is when the reply was
-    /// queued for the actor, which may be well before the quantum that hands it over.
-    fn on_profile(
-        &mut self,
-        ctx: &mut Ctx,
-        player: PlayerId,
-        profile: Result<Profile, ProfileError>,
-    ) {
     }
 }

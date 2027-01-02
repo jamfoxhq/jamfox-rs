@@ -2,7 +2,7 @@
 //! its lobby and its tables send each other, and a table's commands, which the lobby's tests send
 //! to a table. A message between actors is a type of its own, which no page can send.
 
-use jamfox::{Main, PlayerId};
+use jamfox::Main;
 use serde::{Deserialize, Serialize};
 
 jamfox::actor_types! {
@@ -29,6 +29,6 @@ pub enum TableCommand {
 /// What the lobby tells a table.
 #[derive(Serialize, Deserialize)]
 pub enum ToTable {
-    /// A player opened the table from the lobby.
-    Opened { by: PlayerId },
+    /// A player opened the table from the lobby: their handle, which the table shows.
+    Opened { by: String },
 }

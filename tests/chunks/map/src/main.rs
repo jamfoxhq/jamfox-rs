@@ -1,5 +1,7 @@
 // map/src/main.rs
-use jamfox::{Actor, Ctx, Error, Main, Manual, Pending, PlayerId, Refusal, Setup, Store, within};
+use jamfox::{
+    Actor, Ctx, Error, Main, Manual, Pending, Player, PlayerId, Refusal, Setup, Store, within,
+};
 use serde::{Deserialize, Serialize};
 
 jamfox::actor_types! { Map = "map": jamfox::Nothing, key Main; }
@@ -92,11 +94,11 @@ impl Actor for Bitmap {
         Bitmap::load(setup.store())
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
         let map = Bits {
             bits: self.bits.clone(),
         };
-        ctx.send(&player, map)
+        ctx.send(&player.id, map)
             .expect("7,209 bytes is within a message's 64 KiB");
     }
 
@@ -122,11 +124,11 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use jamfox::test::{Player, World, encoded_size, store};
+    use jamfox::test::{Connection, World, encoded_size, store};
 
     use super::*;
 
-    fn received<T: serde::de::DeserializeOwned>(player: &Player) -> T {
+    fn received<T: serde::de::DeserializeOwned>(player: &Connection) -> T {
         let mut received = player.received();
         assert_eq!(received.len(), 1, "one message");
         received.remove(0).read()
@@ -146,7 +148,7 @@ mod tests {
     fn the_map_comes_back_after_an_eviction() {
         let world = World::new();
         let map = world.actor("map", "main");
-        let ada = map.connect("ada");
+        let ada = world.player("ada").connect(&map);
         assert_eq!(received::<Bits>(&ada).bits, vec![0; SIZE]);
 
         let tile = Tile {
@@ -164,7 +166,7 @@ mod tests {
         ada.disconnect();
 
         map.evict();
-        let bo = map.connect("bo");
+        let bo = world.player("bo").connect(&map);
         let mut expected = vec![0; SIZE];
         expected[SIZE - 1] = 0x80;
         assert_eq!(received::<Bits>(&bo).bits, expected);

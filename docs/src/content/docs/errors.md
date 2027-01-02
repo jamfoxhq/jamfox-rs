@@ -1,6 +1,6 @@
 ---
 title: Errors
-description: Every error type of the SDK - Error, Decline, Refusal, Misuse with each of its variants and the call that returns it, Unhandled, ProfileError and Undelivered - and the crashes and failed starts the SDK causes itself, with the lines it writes to stderr.
+description: Every error type of the SDK - Error, Decline, Refusal, Misuse with each of its variants and the call that returns it, Unhandled and Undelivered - and the crashes and failed starts the SDK causes itself, with the lines it writes to stderr.
 ---
 
 | Type                  | What it is                                               | Where it arises                          |
@@ -11,7 +11,6 @@ description: Every error type of the SDK - Error, Decline, Refusal, Misuse with 
 | `Misuse`              | a call the game made that the SDK or runtime refused     | below                                    |
 | `Unhandled`           | why a message to another actor did not run               | [Messages](/messages/#when-a-message-does-not-run) |
 | `Reason`              | the receiver's reason in `Unhandled::Refused`            | [Messages](/messages/#when-a-message-does-not-run) |
-| `ProfileError`        | why there is no profile                                  | [Asking the platform](/platform/#profileerror) |
 | `test::Undelivered`   | why a test's command did not run or never got through    | [Testing](/testing/#undelivered)         |
 
 ## Misuse
@@ -94,10 +93,13 @@ It crashes the quantum when:
   after accept() had taken the command, which can no longer be refused, so the quantum crashes and
   keeps nothing it did; refuse before accept(), and return Ok(()) after it`
   ([Commands and refusals: Refusing after accepting](/commands/#refusing-after-accepting));
-- the runtime is older than the SDK and does not take a command's answer: `jamfox: the runtime
-  running this actor is older than its SDK: …; update the jamfox command to its latest release`.
-  It comes at the first refusal or command that did not run, which was taken as handled
-  ([Commands and refusals: Refusals](/commands/#refusals)).
+- a player's connect carries no profile, or one that does not read: `jamfox: a Connect from
+  jamfox/stubs could not be read: <why>; the runtime tells of a player in a way this build does not
+  read, so rebuild the game with the newest releases of the SDK and the jamfox command`.
+  `on_connect` does not run, and nothing else the quantum did is kept. The runtime hands the
+  connect over again alone, and when it crashes again drops it and still counts the player as
+  here, so every later start of the actor lists them, does not read, and fails until the game is
+  rebuilt.
 
 It fails every start when:
 
@@ -106,7 +108,10 @@ It fails every start when:
 - a `Snapshot` actor's saved state no longer reads as its type: give fields added since
   `#[serde(default)]`;
 - a `Snapshot` actor's state straight out of `start` is too big to save;
-- `start` or `resume` returns an `Err` that is not a `Decline`.
+- `start` or `resume` returns an `Err` that is not a `Decline`;
+- the runtime's start does not read, as when it lists a player with no profile or one that does
+  not read: the runtime and the SDK disagree about the ABI, and the line says to rebuild the game
+  against the runtime.
 
 ## The SDK's lines on stderr
 

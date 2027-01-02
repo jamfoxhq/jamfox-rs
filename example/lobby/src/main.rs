@@ -1,12 +1,13 @@
 //! The example's lobby, `lobby.main`: a player's `Open` names a table by its number, and the lobby
-//! tells that table who opened it, which makes it if nothing has, and lists the open tables to
-//! everyone. A table that closes tells the lobby, which lists it no longer. Nothing lists a world's
+//! tells that table who opened it, by the handle the player connected with, which makes it if
+//! nothing has, and lists the open tables to everyone. An `Open` from a player the lobby has not
+//! been told is here is refused, since it has no handle to give. A table that closes tells the lobby, which lists it no longer. Nothing lists a world's
 //! actors, so this list is the only one there is.
 
 use std::collections::BTreeSet;
 
 use jamfox::{
-    Actor, Ctx, Error, Main, Pending, PlayerId, Refusal, Setup, Snapshot, Stub, Unhandled,
+    Actor, Ctx, Error, Main, Pending, Player, PlayerId, Refusal, Setup, Snapshot, Stub, Unhandled,
 };
 use serde::{Deserialize, Serialize};
 use tables_types::{Lobby, Table, ToLobby, ToTable};
@@ -60,8 +61,8 @@ impl Actor for LobbyGame {
         Ok(LobbyGame::default())
     }
 
-    fn on_connect(&mut self, ctx: &mut Ctx, player: PlayerId) {
-        self.list(ctx, Some(&player));
+    fn on_connect(&mut self, ctx: &mut Ctx, player: &Player) {
+        self.list(ctx, Some(&player.id));
     }
 
     fn on_command(
@@ -71,11 +72,16 @@ impl Actor for LobbyGame {
     ) -> Result<(), Refusal> {
         match command {
             Command::Open { table } => {
+                // The table says who opened it by handle, so a sender the lobby has not been told
+                // is here, and so has no handle for, opens nothing.
+                let Some(here) = state.ctx().player(&player) else {
+                    return Err(state.refuse("the lobby does not know you are here yet"));
+                };
+                let by = here.profile.handle.clone();
                 let (lobby, ctx) = state.accept();
                 let to = Table::new(table).expect("a number is always a key");
-                ctx.send_to(&to, ToTable::Opened { by: player }).expect(
-                    "a table's number and a player's id are well within a message's limits",
-                );
+                ctx.send_to(&to, ToTable::Opened { by })
+                    .expect("a table's number and a handle are well within a message's limits");
                 lobby.tables.insert(table);
                 lobby.list(ctx, None);
                 Ok(())
@@ -117,7 +123,7 @@ fn main() {
 mod tests {
     use std::time::Duration;
 
-    use jamfox::test::{Undelivered, World};
+    use jamfox::test::{Undelivered, World, profile};
     use serde_json::{Value, json};
 
     use tables_types::TableCommand;
@@ -133,7 +139,7 @@ mod tests {
     {
         let world = World::new();
         let lobby = world.actor("lobby", "main");
-        let alice = lobby.connect("alice");
+        let alice = world.player("alice").connect(&lobby);
         alice
             .send(&Command::Open { table: 7 })
             .expect("the lobby takes it");
@@ -141,7 +147,7 @@ mod tests {
         // sent.
         jamfox::test::advance(Duration::from_millis(1));
         let table = world.actor("table", "7");
-        let bob = table.connect("bob");
+        let bob = world.player("bob").connect(&table);
         let opened = bob.received();
         bob.send(&TableCommand::Close).expect("the table takes it");
         let after_close = bob.send(&TableCommand::Close);
@@ -149,7 +155,7 @@ mod tests {
         // Carol waits for the key's next life, made once the table that ended has gone, which it
         // tries again a moment after the lobby has handled its Closed; and that life knows nothing
         // of who opened the last.
-        let carol = table.connect("carol");
+        let carol = world.player("carol").connect(&table);
         jamfox::test::advance(Duration::from_secs(1));
 
         let heard: Vec<Value> = alice
@@ -182,12 +188,37 @@ mod tests {
         );
     }
 
+    /// The table says who opened it by the handle they connected to the lobby with, not by
+    /// their id.
+    #[test]
+    fn a_table_says_who_opened_it_by_their_handle() {
+        let world = World::new();
+        let alice = world
+            .player_as("alice", &profile("ada-l"))
+            .connect(&world.actor("lobby", "main"));
+        alice
+            .send(&Command::Open { table: 3 })
+            .expect("the lobby takes it");
+        jamfox::test::advance(Duration::from_millis(1));
+        let bob = world.player("bob").connect(&world.actor("table", "3"));
+
+        let welcome = bob
+            .received()
+            .into_iter()
+            .find(|message| message.kind() == "Welcome")
+            .expect("bob is welcomed");
+        assert_eq!(
+            welcome.read::<Value>(),
+            json!({ "key": 3, "opened_by": "ada-l" })
+        );
+    }
+
     /// A key the table's type does not write, `007` for the table it writes as `7`, names no table
     /// it could ever make: the actor ends in its start, and a player's command to it is never run.
     #[test]
     fn a_key_its_type_does_not_write_ends_its_actor_at_once() {
         let world = World::new();
-        let dan = world.actor("table", "007").connect("dan");
+        let dan = world.player("dan").connect(&world.actor("table", "007"));
         let sent = dan.send(&TableCommand::Close);
 
         assert!(matches!(sent, Err(Undelivered::Ended)), "{sent:?}");
@@ -198,7 +229,7 @@ mod tests {
     #[test]
     fn a_lobby_but_main_ends_at_once() {
         let world = World::new();
-        let dan = world.actor("lobby", "x").connect("dan");
+        let dan = world.player("dan").connect(&world.actor("lobby", "x"));
         let sent = dan.send(&Command::Open { table: 7 });
 
         assert!(matches!(sent, Err(Undelivered::Ended)), "{sent:?}");

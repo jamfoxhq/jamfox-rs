@@ -21,8 +21,8 @@ export default defineConfig({
           items: ["actor-types", "messages", "ending"],
         },
         {
-          label: "Time, chance and the platform",
-          items: ["timers", "clock-and-randomness", "platform"],
+          label: "Time and chance",
+          items: ["timers", "clock-and-randomness"],
         },
         { label: "Testing", items: ["testing"] },
         { label: "Looking things up", items: ["errors", "api", "recipes"] },
