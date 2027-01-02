@@ -96,7 +96,10 @@ It crashes the quantum when:
 - a player's connect carries no profile, or one that does not read: `jamfox: a Connect from
   jamfox/stubs could not be read: <why>; the runtime tells of a player in a way this build does not
   read, so rebuild the game with the newest releases of the SDK and the jamfox command`.
-  `on_connect` does not run, and nothing else the quantum did is kept.
+  `on_connect` does not run, and nothing else the quantum did is kept. The runtime hands the
+  connect over again alone, and when it crashes again drops it and still counts the player as
+  here, so every later start of the actor lists them, does not read, and fails until the game is
+  rebuilt.
 
 It fails every start when:
 

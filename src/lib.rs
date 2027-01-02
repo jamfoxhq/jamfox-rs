@@ -333,7 +333,8 @@
 //! The SDK's own lines on stderr begin `jamfox: `. They say why a start failed, or what the runtime
 //! handed over that this build cannot read or does not take: a frame that does not read, or a
 //! message from a sender, or of a kind, it does not know. The SDK passes over such a message and
-//! handles the rest of its batch. When the runtime can only have sent it because the two disagree,
+//! handles the rest of its batch, save a player's connect whose profile does not read, which
+//! crashes the quantum. When the runtime can only have sent it because the two disagree,
 //! the line advises rebuilding the game against the runtime; a message from another realm than the
 //! runtime's, the players' and the actors' is said without that advice.
 //!

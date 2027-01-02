@@ -293,8 +293,9 @@ fn undelivered<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
 /// actor and any other's is passed over, or one of the actor's messages never to be delivered. The
 /// start comes only first, and [`Channel::open`](crate::frame::Channel::open) takes it. A player
 /// arrives with their document, which the runtime always gives for a player; a connect that
-/// carries none, or one that does not read, is said on stderr as any message that does not read
-/// is, and reaches no handler.
+/// carries none, or one that does not read, crashes the quantum (see [`unreadable_player`]), while
+/// one whose peer does not read is said on stderr as any message that does not read is, and
+/// reaches no handler.
 fn from_stubs<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
     if message.kind == UNDELIVERED {
         return undelivered(state, ctx, message);
@@ -373,9 +374,12 @@ fn disagree(what: impl Display) {
     eprintln!("jamfox: {what}; {REBUILD}");
 }
 
-/// Crashes the quantum over a `Connect` whose player this build cannot read, so that nothing the
-/// quantum did commits. Passing over it, as over other frames this build cannot read, would leave
-/// the runtime taking the player to be here while the game had never been told of them.
+/// Crashes the quantum over a `Connect` whose player this build cannot read, so that the fault is
+/// loud at once and nothing the quantum did commits. Passing over it, as over other frames this
+/// build cannot read, let the actor run on with a player it was never told of until its next start
+/// failed. The runtime hands the connect over again alone, and once it crashes alone drops it and
+/// counts the player as here, so every later start lists them, does not read, and fails until the
+/// game is rebuilt.
 fn unreadable_player(message: &Message, why: &str) -> ! {
     panic!(
         "jamfox: a {} from {} could not be read: {why}; the runtime tells of a player in a way \
