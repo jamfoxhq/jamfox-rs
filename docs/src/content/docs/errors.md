@@ -111,8 +111,9 @@ It fails every start when:
 The SDK's own lines on stderr begin `jamfox: `. They say why a start failed, why an actor ended at
 once, or that Jamfox handed over something this build cannot read, which the SDK passes over while
 it handles the rest of the batch; a line that advises rebuilding the game against the runtime means
-the SDK and the runtime disagree. A player's connect that carries no profile, or one that does not read, is one of these:
-`on_connect` does not run for it. A start with such a player does not read, and fails, as any start
-that does not read does. A panic's message and its place reach stderr too. Under
+the SDK and the runtime disagree. A player's connect that carries no profile, or one that does not
+read, is one of these: `on_connect` does not run for it. The runtime still counts that player as
+here, so the actor's next start lists them, does not read, and fails, as any start that does not
+read does, until the game is rebuilt. A panic's message and its place reach stderr too. Under
 `jamfox serve` and `jamfox test` each line is printed with the actor's name
 ([Running it locally: The log](https://docs.jamfox.com/guides/running-locally/#the-log)).

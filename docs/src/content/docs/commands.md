@@ -329,10 +329,6 @@ one that cannot be written, is sent as a sentence of the SDK's in its place, suc
 this was refused for was 5003 bytes, too big to send`, and a line on stderr says what went wrong.
 The command is refused either way.
 
-A refusal and a command that did not run need a `jamfox` command that takes them as answers. An
-older one takes every command as handled, and the actor says on stderr that a message came from
-`jamfox/actor`, which this build takes nothing from; update the `jamfox` command.
-
 Only `Pending::refuse` and `Pending::check` make a `Refusal`, and one returned after `accept()`
 crashes ([Refusing after accepting](#refusing-after-accepting)).
 
