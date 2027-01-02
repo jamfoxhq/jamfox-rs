@@ -92,7 +92,11 @@ It crashes the quantum when:
 - `on_command` or `on_message` returns `Err` after `accept()`: `jamfox: on_command returned Err
   after accept() had taken the command, which can no longer be refused, so the quantum crashes and
   keeps nothing it did; refuse before accept(), and return Ok(()) after it`
-  ([Commands and refusals: Refusing after accepting](/commands/#refusing-after-accepting)).
+  ([Commands and refusals: Refusing after accepting](/commands/#refusing-after-accepting));
+- a player's connect carries no profile, or one that does not read: `jamfox: a Connect from
+  jamfox/stubs could not be read: <why>; the runtime tells of a player in a way this build does not
+  read, so rebuild the game with the newest releases of the SDK and the jamfox command`.
+  `on_connect` does not run, and nothing else the quantum did is kept.
 
 It fails every start when:
 
@@ -111,9 +115,6 @@ It fails every start when:
 The SDK's own lines on stderr begin `jamfox: `. They say why a start failed, why an actor ended at
 once, or that Jamfox handed over something this build cannot read, which the SDK passes over while
 it handles the rest of the batch; a line that advises rebuilding the game against the runtime means
-the SDK and the runtime disagree. A player's connect that carries no profile, or one that does not
-read, is one of these: `on_connect` does not run for it. The runtime still counts that player as
-here, so the actor's next start lists them, does not read, and fails, as any start that does not
-read does, until the game is rebuilt. A panic's message and its place reach stderr too. Under
+the SDK and the runtime disagree. A panic's message and its place reach stderr too. Under
 `jamfox serve` and `jamfox test` each line is printed with the actor's name
 ([Running it locally: The log](https://docs.jamfox.com/guides/running-locally/#the-log)).

@@ -53,7 +53,9 @@ a game's actors or its tests raises the minor version.
   `Reply` are gone, and so are `connect_as`, `try_connect_as`, and `connect` and `try_connect` on
   `WorldActor`. Make a player once in a world: making them again fails the test.
 - It needs the jamfox command's release that tells an actor who its players are; with an older one,
-  an actor cannot read any player's connect, and says so on stderr.
+  an actor cannot read any player's connect, and each connect crashes the quantum, saying to
+  rebuild with the newest releases
+  ([Errors: Crashes the SDK causes](/errors/#crashes-the-sdk-causes)).
 
 ### Upgrading from 0.3
 
