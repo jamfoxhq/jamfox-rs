@@ -105,16 +105,17 @@ run in a game's workspace, documents every item too, from the crate's own doc co
 
 | Item                    | What it is                                                     | Explained in |
 | ----------------------- | -------------------------------------------------------------- | ------------ |
-| `World`                 | a world of the game's actors: `new`, `actor`                   | [Testing](/testing/#world) |
-| `WorldActor`            | one actor of a world: `connect`, `connect_as`, `try_connect`, `try_connect_as`, `evict` | [Testing](/testing/#worldactor) |
-| `Player`                | a connected player: `send`, `received`, `disconnect`           | [Testing](/testing/#player) |
+| `World`                 | a world of the game's actors: `new`, `actor`, `player`, `player_as` | [Testing](/testing/#world) |
+| `WorldActor`            | one actor of a world: `evict`                                  | [Testing](/testing/#worldactor) |
+| `Player`                | a player of a world: `connect`, `try_connect`                  | [Testing](/testing/#player) |
+| `Connection`            | a player connected to one actor: `send`, `received`, `disconnect` | [Testing](/testing/#connection) |
 | `Message`               | a message a player received: `kind`, `payload`, `read`         | [Testing](/testing/#message-and-replies) |
 | `Replies`               | what the actor answered a command it ran: `refusal`            | [Testing](/testing/#message-and-replies) |
 | `Undelivered`           | why a command did not run or never got through                 | [Testing](/testing/#undelivered) |
 | `advance`               | moves the test's clock                                         | [Testing](/testing/#the-clock) |
 | `allow_crashes`         | runs calls in which a crash fails nothing                      | [Testing](/testing/#expecting-a-crash) |
 | `Crash`                 | a crash inside `allow_crashes`: `actor`, `reason`              | [Testing](/testing/#expecting-a-crash) |
-| `profile`               | a player's profile, for `connect_as`                           | [Testing](/testing/#who-a-player-is) |
+| `profile`               | a player's profile, for `player_as`                            | [Testing](/testing/#who-a-player-is) |
 | `store`                 | a store of the test's own                                      | [Testing](/testing/#store-assets-and-encoded_size) |
 | `assets`                | mounts an actor type's assets                                  | [Testing](/testing/#store-assets-and-encoded_size) |
 | `encoded_size`          | how many bytes a value takes in the store                      | [Testing](/testing/#store-assets-and-encoded_size) |

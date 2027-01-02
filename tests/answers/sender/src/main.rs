@@ -101,10 +101,10 @@ mod tests {
     use std::time::Duration;
 
     use answers_types::{DeskCommand, Heard, SenderCommand, Taken};
-    use jamfox::test::{Player, World, allow_crashes};
+    use jamfox::test::{Connection, World, allow_crashes};
 
     /// What `player` heard from the sender, in order.
-    fn heard(player: &Player) -> Vec<Heard> {
+    fn heard(player: &Connection) -> Vec<Heard> {
         player
             .received()
             .iter()
@@ -128,8 +128,8 @@ mod tests {
     #[test]
     fn each_message_of_a_burst_is_answered_at_its_place_and_the_sender_hears_why() {
         let world = World::new();
-        let alice = world.actor("desk", "main").connect("alice");
-        let bob = world.actor("sender", "main").connect("bob");
+        let alice = world.player("alice").connect(&world.actor("desk", "main"));
+        let bob = world.player("bob").connect(&world.actor("sender", "main"));
         // A timer set for now fires at the clock's next instant, which is when the burst sent now
         // is handed over.
         alice
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn messages_queued_for_an_actor_that_ended_did_not_run() {
         let world = World::new();
-        let bob = world.actor("sender", "main").connect("bob");
+        let bob = world.player("bob").connect(&world.actor("sender", "main"));
         bob.send(&SenderCommand::Burst {
             desk: "closed".into(),
         })
@@ -201,8 +201,8 @@ mod tests {
     #[test]
     fn a_message_refused_after_it_was_accepted_crashes_and_the_rest_are_taken() {
         let world = World::new();
-        let alice = world.actor("desk", "main").connect("alice");
-        let bob = world.actor("sender", "main").connect("bob");
+        let alice = world.player("alice").connect(&world.actor("desk", "main"));
+        let bob = world.player("bob").connect(&world.actor("sender", "main"));
         bob.send(&SenderCommand::Late {
             desk: "main".into(),
         })

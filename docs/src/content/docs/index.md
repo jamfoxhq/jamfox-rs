@@ -33,7 +33,7 @@ The SDK is edition 2024 and needs Rust 1.98 or later. You install no Rust: `jamf
 test` and `jamfox serve` build with a toolchain of their own. Build and test with the newest
 release of the `jamfox` command: a release of the SDK may need something an older command lacks.
 The older command then refuses the game's actor, or the test's call, naming what it lacks, or the
-actor says on stderr what it did not get and to update the command, as 0.5 does
+actor says on stderr that it cannot read what the runtime handed over
 ([Upgrading from 0.4](#upgrading-from-04)). While the SDK's version is 0.x, a tag that could break a game's actors or its tests raises
 the minor version.
 
@@ -47,10 +47,15 @@ the minor version.
   ([Players and views: Who is here](/players/#who-is-here)).
 - `ctx.ask_profile`, `on_profile` and `ProfileError` are gone, since every profile comes with its
   player. Delete them, and any state that held a name until a lookup answered.
-- In tests, `requests`, `reply`, `Request` and `Reply` are gone: connect a player with a handle by
-  `actor.connect_as(player, &profile(handle))` ([Testing: Who a player is](/testing/#who-a-player-is)).
+- In tests, the world makes each player, and the player connects to actors:
+  `world.player("alice").connect(&actor)` where a test wrote `actor.connect("alice")`, and
+  `world.player_as(player, &profile(handle))` for a player with a handle of their own
+  ([Testing: Player](/testing/#player)). What `connect` returns is a `Connection`, with the
+  `send`, `received` and `disconnect` the old `Player` had. `requests`, `reply`, `Request` and
+  `Reply` are gone, and so are `connect_as`, `try_connect_as`, and `connect` and `try_connect` on
+  `WorldActor`. Make a player once in a world: making them again fails the test.
 - It needs the jamfox command's release that tells an actor who its players are; with an older one,
-  an actor hears no player arrive, and says so on stderr.
+  an actor cannot read any player's connect, and says so on stderr.
 
 ### Upgrading from 0.3
 

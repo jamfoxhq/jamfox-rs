@@ -139,7 +139,7 @@ mod tests {
     {
         let world = World::new();
         let lobby = world.actor("lobby", "main");
-        let alice = lobby.connect("alice");
+        let alice = world.player("alice").connect(&lobby);
         alice
             .send(&Command::Open { table: 7 })
             .expect("the lobby takes it");
@@ -147,7 +147,7 @@ mod tests {
         // sent.
         jamfox::test::advance(Duration::from_millis(1));
         let table = world.actor("table", "7");
-        let bob = table.connect("bob");
+        let bob = world.player("bob").connect(&table);
         let opened = bob.received();
         bob.send(&TableCommand::Close).expect("the table takes it");
         let after_close = bob.send(&TableCommand::Close);
@@ -155,7 +155,7 @@ mod tests {
         // Carol waits for the key's next life, made once the table that ended has gone, which it
         // tries again a moment after the lobby has handled its Closed; and that life knows nothing
         // of who opened the last.
-        let carol = table.connect("carol");
+        let carol = world.player("carol").connect(&table);
         jamfox::test::advance(Duration::from_secs(1));
 
         let heard: Vec<Value> = alice
@@ -194,13 +194,13 @@ mod tests {
     fn a_table_says_who_opened_it_by_their_handle() {
         let world = World::new();
         let alice = world
-            .actor("lobby", "main")
-            .connect_as("alice", &profile("ada-l"));
+            .player_as("alice", &profile("ada-l"))
+            .connect(&world.actor("lobby", "main"));
         alice
             .send(&Command::Open { table: 3 })
             .expect("the lobby takes it");
         jamfox::test::advance(Duration::from_millis(1));
-        let bob = world.actor("table", "3").connect("bob");
+        let bob = world.player("bob").connect(&world.actor("table", "3"));
 
         let welcome = bob
             .received()
@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn a_key_its_type_does_not_write_ends_its_actor_at_once() {
         let world = World::new();
-        let dan = world.actor("table", "007").connect("dan");
+        let dan = world.player("dan").connect(&world.actor("table", "007"));
         let sent = dan.send(&TableCommand::Close);
 
         assert!(matches!(sent, Err(Undelivered::Ended)), "{sent:?}");
@@ -229,7 +229,7 @@ mod tests {
     #[test]
     fn a_lobby_but_main_ends_at_once() {
         let world = World::new();
-        let dan = world.actor("lobby", "x").connect("dan");
+        let dan = world.player("dan").connect(&world.actor("lobby", "x"));
         let sent = dan.send(&Command::Open { table: 7 });
 
         assert!(matches!(sent, Err(Undelivered::Ended)), "{sent:?}");

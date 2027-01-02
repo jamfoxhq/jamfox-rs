@@ -86,12 +86,12 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use jamfox::test::{Player, World, profile};
+    use jamfox::test::{Connection, World, profile};
 
     use super::{Command, Hello, Here};
 
     /// The handles each `Hello` the player has been sent since the last read named.
-    fn hellos(player: &Player) -> Vec<String> {
+    fn hellos(player: &Connection) -> Vec<String> {
         player
             .received()
             .iter()
@@ -100,7 +100,7 @@ mod tests {
             .collect()
     }
 
-    fn who(player: &Player) -> Here {
+    fn who(player: &Connection) -> Here {
         player
             .send(&Command::Who)
             .expect("the room ran the command");
@@ -117,23 +117,36 @@ mod tests {
     }
 
     #[test]
-    fn a_player_connected_by_id_alone_arrives_with_their_id_as_their_handle() {
+    fn a_player_made_by_id_alone_arrives_with_their_id_as_their_handle() {
         let world = World::new();
-        let alice = world.actor("room", "a").connect("alice");
+        let alice = world.player("alice").connect(&world.actor("room", "a"));
 
         assert_eq!(hellos(&alice), ["alice"]);
     }
 
     #[test]
-    fn a_player_connected_with_a_profile_arrives_with_it() {
+    fn a_player_made_with_a_profile_arrives_with_it() {
         let world = World::new();
         let room = world.actor("room", "a");
-        let alice = room.connect_as("alice", &profile("ada-l"));
-        let bob = room.connect("bob");
+        let alice = world.player_as("alice", &profile("ada-l")).connect(&room);
+        let bob = world.player("bob").connect(&room);
 
         assert_eq!(hellos(&alice), ["ada-l"]);
         assert_eq!(hellos(&bob), ["bob"]);
         assert_eq!(who(&bob).now, [pair("alice", "ada-l"), pair("bob", "bob")]);
+    }
+
+    /// `try_connect` answers the connection where `connect` would give it, and the actor hears the
+    /// player arrive the same way.
+    #[test]
+    fn try_connect_answers_the_connection() {
+        let world = World::new();
+        let alice = world.player_as("alice", &profile("ada-l"));
+        let at_a = alice
+            .try_connect(&world.actor("room", "a"))
+            .expect("a test world turns no connect away");
+
+        assert_eq!(hellos(&at_a), ["ada-l"]);
     }
 
     /// A new instance knows every player the actor was told of, each with the profile they
@@ -142,8 +155,8 @@ mod tests {
     fn after_an_eviction_the_start_lists_each_player_with_their_profile() {
         let world = World::new();
         let room = world.actor("room", "a");
-        let alice = room.connect_as("alice", &profile("ada-l"));
-        let bob = room.connect("bob");
+        let alice = world.player_as("alice", &profile("ada-l")).connect(&room);
+        let bob = world.player("bob").connect(&room);
         assert_eq!(hellos(&alice), ["ada-l"]);
         assert_eq!(who(&bob).at_start, []);
 
@@ -156,37 +169,37 @@ mod tests {
         assert!(hellos(&alice).is_empty());
     }
 
-    /// A profile a test names for a player already connected elsewhere in the world is their
-    /// connection's from then on, as a page's is: the actor it connects them to is given it, an
-    /// actor they were already connected to keeps the one it was given, and the next actor they
-    /// connect to with no profile named is given it too.
+    /// One player connected to two actors has a connection to each, and each actor is given the
+    /// player's one profile; what one actor sends reaches only that connection, and closing one
+    /// leaves the other as it was.
     #[test]
-    fn a_profile_named_for_a_connected_player_is_their_connections_from_then_on() {
+    fn a_player_connected_to_two_actors_is_one_profile_at_each() {
         let world = World::new();
         let (a, b) = (world.actor("room", "a"), world.actor("room", "b"));
-        let at_a = a.connect("alice");
-        let at_b = b.connect_as("alice", &profile("ada-l"));
+        let alice = world.player_as("alice", &profile("ada-l"));
+        let at_a = alice.connect(&a);
+        let at_b = alice.connect(&b);
 
-        assert_eq!(hellos(&at_a), ["alice"]);
+        assert_eq!(hellos(&at_a), ["ada-l"]);
         assert_eq!(hellos(&at_b), ["ada-l"]);
-        assert_eq!(who(&at_a).now, [pair("alice", "alice")]);
 
         at_a.disconnect();
-        let again = a.connect("alice");
+
+        assert_eq!(who(&at_b).now, [pair("alice", "ada-l")]);
+        assert!(hellos(&at_b).is_empty());
+    }
+
+    /// A player who has left every actor of the world and connects again arrives with the same
+    /// profile: it is the player's, not the connection's.
+    #[test]
+    fn a_player_who_left_every_actor_arrives_again_with_the_same_profile() {
+        let world = World::new();
+        let a = world.actor("room", "a");
+        let alice = world.player_as("alice", &profile("ada-l"));
+        alice.connect(&a).disconnect();
+        let again = alice.connect(&a);
 
         assert_eq!(hellos(&again), ["ada-l"]);
         assert_eq!(who(&again).now, [pair("alice", "ada-l")]);
-    }
-
-    /// Once a player has left every actor of the world, nothing of their last profile remains:
-    /// connecting them by id alone gives the handle that is their id again.
-    #[test]
-    fn a_player_who_left_every_actor_arrives_by_id_alone_with_their_id_as_their_handle() {
-        let world = World::new();
-        let a = world.actor("room", "a");
-        a.connect_as("alice", &profile("ada-l")).disconnect();
-        let again = a.connect("alice");
-
-        assert_eq!(hellos(&again), ["alice"]);
     }
 }

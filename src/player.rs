@@ -181,9 +181,9 @@ pub struct Player {
 /// its default when the platform leaves it out. Every profile has a handle.
 ///
 /// Only the SDK makes one, from what the platform says; a test makes one with
-/// [`jamfox::test::profile`](crate::test::profile), to connect a player with
-/// ([`WorldActor::connect_as`](crate::test::WorldActor::connect_as)). It serializes as a map of
-/// its fields by name, as the platform writes it.
+/// [`jamfox::test::profile`](crate::test::profile), to make a player with
+/// ([`World::player_as`](crate::test::World::player_as)). It serializes as a map of its fields by
+/// name, as the platform writes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Profile {

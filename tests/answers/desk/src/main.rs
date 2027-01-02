@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn a_refusal_is_the_answer_to_the_command_with_its_reason() {
         let world = World::new();
-        let alice = world.actor("desk", "main").connect("alice");
+        let alice = world.player("alice").connect(&world.actor("desk", "main"));
 
         let refused = alice
             .send(&DeskCommand::Refuse { why: "no".into() })
@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn a_command_the_game_cannot_read_did_not_run_and_the_actor_goes_on() {
         let world = World::new();
-        let alice = world.actor("desk", "main").connect("alice");
+        let alice = world.player("alice").connect(&world.actor("desk", "main"));
 
         let stale = alice.send(&Stale::Fly);
         alice.send(&take("a")).expect("the desk ran the command");
@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn a_reason_past_4_kib_is_replaced_by_a_sentence_saying_so() {
         let world = World::new();
-        let alice = world.actor("desk", "main").connect("alice");
+        let alice = world.player("alice").connect(&world.actor("desk", "main"));
         // A string of 32 characters or more is written with a marker and a length of 3 bytes in all.
         let fits = 4096 - 3;
 
@@ -209,7 +209,7 @@ mod tests {
     fn a_new_instance_answers_as_the_last_did() {
         let world = World::new();
         let desk = world.actor("desk", "main");
-        let alice = desk.connect("alice");
+        let alice = world.player("alice").connect(&desk);
         alice.send(&take("a")).expect("the desk ran the command");
         alice
             .send(&DeskCommand::Refuse { why: "no".into() })
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn a_command_refused_after_it_was_accepted_crashes_and_changes_nothing() {
         let world = World::new();
-        let alice = world.actor("desk", "main").connect("alice");
+        let alice = world.player("alice").connect(&world.actor("desk", "main"));
         alice.send(&take("a")).expect("the desk ran the command");
 
         let (sent, crashes) = allow_crashes(|| {
