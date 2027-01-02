@@ -33,8 +33,9 @@
 //!
 //! A field in square brackets was appended during `v0`, so it may be left out, and it is read with
 //! [`Reader::appended_text`] or [`Reader::appended_bytes`]. A player's document, in a `Start`'s
-//! entry and in a `Connect`, is the JSON the platform says of them ([`Player`]); the runtime
-//! carries it without reading it, and every player's entry and connect has one.
+//! entry and in a `Connect`, is what the platform says of them, a map of sections in the SDK's own
+//! MessagePack encoding ([`Player`]); the runtime carries it without reading it, and every
+//! player's entry and connect has one.
 //!
 //! The rest of the SDK speaks in [`Message`]s and [`Out`]s, and never sees a length or a buffer.
 
@@ -745,7 +746,7 @@ mod tests {
 
     /// The document of a player whose handle is `handle`, as the platform writes it.
     fn document(handle: &str) -> Vec<u8> {
-        format!(r#"{{"profile":{{"handle":"{handle}"}}}}"#).into_bytes()
+        crate::player::document(handle)
     }
 
     /// The players a start lists, by id, each a player whose handle is their id.
@@ -804,17 +805,17 @@ mod tests {
     #[test]
     fn the_start_is_the_first_message_and_reads_as_its_players() {
         // The peers list: a u32 count, then each peer an entry holding its address as text and,
-        // for a player, their document as bytes, of which the players are kept and any other
-        // realm's peer passed over, with whatever follows it. Bytes after the document in an entry
-        // are a field a newer runtime appended, passed over too.
+        // for a player, their document as bytes (a MessagePack map of sections). The players are
+        // kept and any other realm's peer passed over, with whatever follows it. Bytes after the
+        // document in an entry are a field a newer runtime appended, passed over too.
         #[rustfmt::skip]
         let list = [
             &[3, 0, 0, 0][..],
-            &[48, 0, 0, 0], &[12, 0, 0, 0], b"player/alice",
-                &[28, 0, 0, 0], br#"{"profile":{"handle":"ada"}}"#,
+            &[41, 0, 0, 0], &[12, 0, 0, 0], b"player/alice",
+                &[21, 0, 0, 0], b"\x81\xa7profile\x81\xa6handle\xa3ada",
             &[17, 0, 0, 0], &[11, 0, 0, 0], b"actor/lobby", &[0xAA, 0xBB],
-            &[48, 0, 0, 0], &[10, 0, 0, 0], b"player/bob",
-                &[28, 0, 0, 0], br#"{"profile":{"handle":"bo1"}}"#, &[0xAA, 0xBB],
+            &[41, 0, 0, 0], &[10, 0, 0, 0], b"player/bob",
+                &[21, 0, 0, 0], b"\x81\xa7profile\x81\xa6handle\xa3bo1", &[0xAA, 0xBB],
         ].concat();
         let first = Message::decode(&message("jamfox/stubs", "Start", 5, b"", &list)).unwrap();
         let mut ada = crate::player::named("alice");
@@ -849,7 +850,7 @@ mod tests {
         };
         let cut = [
             Payload::default().text("player/dan").into_bytes(),
-            vec![9, 0, 0, 0, b'{'],
+            vec![9, 0, 0, 0, 0x81],
         ]
         .concat();
         let cases = [
@@ -859,10 +860,8 @@ mod tests {
             ),
             (cut, "its document is cut short".to_owned()),
             (
-                entry("player/carol", Some(b"{}")),
-                "the document of player/carol does not read: missing field `profile` at line 1 \
-                 column 2"
-                    .to_owned(),
+                entry("player/carol", Some(&[0x80])),
+                "the document of player/carol does not read: missing field `profile`".to_owned(),
             ),
         ];
         for (bad, why) in cases {

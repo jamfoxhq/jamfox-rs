@@ -304,7 +304,8 @@ impl Player {
         }
         // Every connect names the player's one profile: a connect that finds the player connected
         // to another actor of the world already keeps the document it was made with, which is
-        // this one.
+        // this one. It goes as JSON, as every call does, and `jamfox test` writes it as the
+        // MessagePack map the platform writes.
         let connected = call(json!({
             "call": "connect",
             "world": self.world,
@@ -621,12 +622,14 @@ mod tests {
     }
 
     /// A profile a test makes is the profile a player connected with it arrives as at the actor,
-    /// any handle included.
+    /// any handle included. A connect hands `jamfox test` the document as JSON, which it writes
+    /// as MessagePack's own kinds for the actor: the bytes the platform would write.
     #[test]
     fn a_profile_a_test_makes_reaches_the_actor_as_itself() {
         for handle in ["ada-l", "Not A Handle!"] {
             let made = super::profile(handle);
-            let document = serde_json::to_vec(&serde_json::json!({ "profile": made })).unwrap();
+            let document = crate::player::written(serde_json::json!({ "profile": made }));
+            assert_eq!(document, crate::player::document(handle));
             let id = crate::PlayerId::new("alice".to_owned()).unwrap();
             let player = crate::player::player(id, &document).unwrap();
             assert_eq!(player.profile, made);

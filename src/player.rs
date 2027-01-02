@@ -200,19 +200,25 @@ pub struct Profile {
     pub handle: String,
 }
 
-/// What the runtime carries with a player's connect, as the platform writes it: a JSON object of
-/// sections, of which this build reads `profile` and passes over the rest, so that a section added
-/// later reaches a game built today as nothing at all.
-#[derive(Deserialize)]
-struct Document {
-    profile: Profile,
+/// What the runtime carries with a player's connect, as the platform writes it: a map of sections
+/// in the SDK's own encoding, MessagePack, as it writes a struct, of which this build reads
+/// `profile` and passes over the rest, so that a section added later reaches a game built today as
+/// nothing at all.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Document {
+    pub(crate) profile: Profile,
 }
 
 /// The player `id`, as the document the runtime carried with them, `document`, says they are; or
-/// why it does not read as one: not JSON, not an object, or with no `profile` holding a `handle`.
+/// why it does not read as one: not a map, with no `profile` holding a `handle`, or with bytes
+/// after it.
 pub(crate) fn player(id: PlayerId, document: &[u8]) -> Result<Player, String> {
-    let Document { profile } = serde_json::from_slice(document)
-        .map_err(|e| format!("the document of player/{id} does not read: {e}"))?;
+    let Document { profile } = crate::encoding::from_bytes(document).map_err(|e| {
+        format!(
+            "the document of player/{id} does not read: {}",
+            crate::encoding::said(&e)
+        )
+    })?;
     Ok(Player { id, profile })
 }
 
@@ -225,6 +231,25 @@ pub(crate) fn named(id: &str) -> Player {
             handle: id.to_owned(),
         },
     }
+}
+
+/// The document of a player whose handle is `handle`, as the platform writes it, for the SDK's
+/// own tests.
+#[cfg(test)]
+pub(crate) fn document(handle: &str) -> Vec<u8> {
+    crate::encoding::to_bytes(&Document {
+        profile: Profile {
+            handle: handle.to_owned(),
+        },
+    })
+    .unwrap()
+}
+
+/// `value` written as MessagePack's own kinds, as a document another writer could make, for the
+/// SDK's own tests of documents the SDK would not write.
+#[cfg(test)]
+pub(crate) fn written(value: serde_json::Value) -> Vec<u8> {
+    rmp_serde::to_vec(&value).unwrap()
 }
 
 #[cfg(test)]
@@ -244,38 +269,60 @@ mod tests {
         }
     }
 
+    /// The document of a player whose handle is `ada-l`, byte for byte as the platform writes
+    /// it: a map of one section, `profile`, itself a map of one member, `handle`.
+    const ADA_L: &[u8] = b"\x81\xa7profile\x81\xa6handle\xa5ada-l";
+
     #[test]
     fn a_document_reads_as_its_profile_and_passes_over_what_this_build_does_not_know() {
-        assert_eq!(
-            player(alice(), br#"{"profile":{"handle":"ada"}}"#),
-            Ok(alice_as("ada"))
-        );
-        assert_eq!(
-            player(
-                alice(),
-                br#"{"friends":[1,2],"profile":{"avatar":"a.png","handle":"ada"},"x":null}"#
-            ),
-            Ok(alice_as("ada"))
-        );
+        assert_eq!(player(alice(), ADA_L), Ok(alice_as("ada-l")));
+        let fuller = written(serde_json::json!({
+            "friends": [1, 2],
+            "profile": {"avatar": "a.png", "handle": "ada"},
+            "x": null,
+        }));
+        assert_eq!(player(alice(), &fuller), Ok(alice_as("ada")));
+    }
+
+    /// The SDK writes a document as the platform does, so a test's player is told of as a
+    /// server's would be.
+    #[test]
+    fn the_sdk_writes_a_document_byte_for_byte_as_the_platform_does() {
+        let document = Document {
+            profile: alice_as("ada-l").profile,
+        };
+        assert_eq!(crate::encoding::to_bytes(&document).unwrap(), ADA_L);
     }
 
     #[test]
-    fn a_document_with_no_profile_or_no_handle_or_that_is_no_object_does_not_read() {
-        let cases: [(&[u8], &str); 4] = [
-            (b"{}", "missing field `profile` at line 1 column 2"),
+    fn a_document_with_no_profile_or_no_handle_or_that_is_no_map_does_not_read() {
+        let cases = [
+            (written(serde_json::json!({})), "missing field `profile`"),
             (
-                br#"{"profile":{}}"#,
-                "missing field `handle` at line 1 column 13",
+                written(serde_json::json!({"profile": {}})),
+                "missing field `handle`",
             ),
             (
-                b"42",
-                "invalid type: integer `42`, expected struct Document at line 1 column 2",
+                written(serde_json::json!(42)),
+                "invalid type: integer `42`, expected struct Document",
             ),
-            (b"{", "EOF while parsing an object at line 1 column 1"),
+            (
+                br#"{"profile":{"handle":"ada"}}"#.to_vec(),
+                // JSON text is no MessagePack map: its `{` is MessagePack's integer 123.
+                "invalid type: integer `123`, expected struct Document",
+            ),
+            (
+                ADA_L[..ADA_L.len() - 1].to_vec(),
+                "it ends part way through a value",
+            ),
+            (
+                [ADA_L, &[0xc0]].concat(),
+                "1 bytes are left over after the value",
+            ),
         ];
         for (document, why) in cases {
             assert_eq!(
-                player(alice(), document),
+                player(alice(), &document),
                 Err(format!("the document of player/alice does not read: {why}"))
             );
         }

@@ -316,10 +316,9 @@ fn from_stubs<A: Actor>(state: &mut A, ctx: &mut Ctx, message: &Message) {
         return;
     };
     if arrived {
-        let player = match fields.document(&player) {
-            Ok(player) => player,
-            Err(why) => return unreadable(message, why),
-        };
+        let player = fields
+            .document(&player)
+            .unwrap_or_else(|why| unreadable_player(message, &why));
         ctx.handling(message.at);
         ctx.connected(player.clone());
         state.on_connect(ctx, &player);
@@ -372,6 +371,18 @@ fn unreadable(message: &Message, why: String) {
 /// alone.
 fn disagree(what: impl Display) {
     eprintln!("jamfox: {what}; {REBUILD}");
+}
+
+/// Crashes the quantum over a `Connect` whose player this build cannot read, so that nothing the
+/// quantum did commits. Passing over it, as over other frames this build cannot read, would leave
+/// the runtime taking the player to be here while the game had never been told of them.
+fn unreadable_player(message: &Message, why: &str) -> ! {
+    panic!(
+        "jamfox: a {} from {} could not be read: {why}; the runtime tells of a player in a way \
+         this build does not read, so rebuild the game with the newest releases of the SDK and \
+         the jamfox command",
+        message.kind, message.from
+    )
 }
 
 /// Fails the start: says why on stderr and traps, so that nothing the start did commits.
@@ -555,7 +566,7 @@ mod tests {
 
     /// The document of a player whose handle is `handle`, as the platform writes it.
     fn document(handle: &str) -> Vec<u8> {
-        format!(r#"{{"profile":{{"handle":"{handle}"}}}}"#).into_bytes()
+        crate::player::document(handle)
     }
 
     /// A connect of `player`, whose handle is their id.
@@ -894,7 +905,10 @@ mod tests {
     fn a_connect_reaches_on_connect_as_the_player_its_document_says() {
         let fuller = Payload::default()
             .text("player/carol")
-            .bytes(br#"{"friends":["bob"],"profile":{"avatar":"c.png","handle":"cee"}}"#);
+            .bytes(&crate::player::written(serde_json::json!({
+                "friends": ["bob"],
+                "profile": {"avatar": "c.png", "handle": "cee"},
+            })));
         let (seen, written) = handle(vec![
             connect_as("bob", "bo-1", 5),
             Ok(message("jamfox/stubs", "Connect", 6, b"", fuller)),
@@ -977,26 +991,11 @@ mod tests {
         );
     }
 
-    /// A connect of a player with no document, or with one that does not read as a player's,
-    /// reaches no handler, and the player is not taken to be here; the batch goes on. Another
-    /// realm's peer is passed over whatever follows it.
+    /// Another realm's peer in a connect is passed over whatever follows it, and the batch goes
+    /// on.
     #[test]
-    fn a_connect_whose_document_does_not_read_reaches_no_handler() {
-        let with = |document: &[u8]| {
-            let payload = Payload::default().text("player/bob").bytes(document);
-            Ok(message("jamfox/stubs", "Connect", 1, b"", payload))
-        };
+    fn a_connect_of_another_realms_peer_reaches_no_handler() {
         let (seen, written) = handle(vec![
-            Ok(message(
-                "jamfox/stubs",
-                "Connect",
-                1,
-                b"",
-                Payload::default().text("player/bob"),
-            )),
-            with(b"{}"),
-            with(b"42"),
-            with(br#"{"profile":{"name":"bo"}}"#),
             Ok(message(
                 "jamfox/stubs",
                 "Connect",
@@ -1014,6 +1013,50 @@ mod tests {
             )]
         );
         assert!(written.is_empty());
+    }
+
+    /// A connect of a player with no document crashes the quantum, so that nothing before it in
+    /// the batch commits and the runtime does not take the player to be here.
+    #[test]
+    #[should_panic(
+        expected = "jamfox: a Connect from jamfox/stubs could not be read: its document is cut \
+                    short; the runtime tells of a player in a way this build does not read, so \
+                    rebuild the game with the newest releases of the SDK and the jamfox command"
+    )]
+    fn a_connect_with_no_document_crashes() {
+        handle(vec![
+            connect("alice", 1),
+            Ok(message(
+                "jamfox/stubs",
+                "Connect",
+                2,
+                b"",
+                Payload::default().text("player/bob"),
+            )),
+        ]);
+    }
+
+    /// A connect whose document does not read as a player's crashes the quantum too, saying why.
+    #[test]
+    #[should_panic(
+        expected = "jamfox: a Connect from jamfox/stubs could not be read: the document of \
+                    player/bob does not read: missing field `handle`; the runtime tells of a player \
+                    in a way this build does not read, so rebuild the game with the newest releases \
+                    of the SDK and the jamfox command"
+    )]
+    fn a_connect_whose_document_does_not_read_crashes() {
+        let payload = Payload::default()
+            .text("player/bob")
+            .bytes(&crate::player::written(serde_json::json!({
+                "profile": {"name": "bo"},
+            })));
+        handle(vec![Ok(message(
+            "jamfox/stubs",
+            "Connect",
+            1,
+            b"",
+            payload,
+        ))]);
     }
 
     #[test]
@@ -1197,20 +1240,6 @@ mod tests {
                 Payload::default(),
             )),
             Ok(message(
-                "jamfox/stubs",
-                "Connect",
-                1,
-                b"",
-                Payload::default().text("player/bob"),
-            )),
-            Ok(message(
-                "jamfox/stubs",
-                "Connect",
-                1,
-                b"",
-                Payload::default().text("player/bob").bytes(b"42"),
-            )),
-            Ok(message(
                 "jamfox/profiles",
                 "Found",
                 1,
@@ -1324,12 +1353,6 @@ mod tests {
                      1 to 64"
                 ),
                 line("a Connect from jamfox/stubs could not be read: its peer is cut short"),
-                line("a Connect from jamfox/stubs could not be read: its document is cut short"),
-                line(
-                    "a Connect from jamfox/stubs could not be read: the document of player/bob \
-                     does not read: invalid type: integer `42`, expected struct Document at line \
-                     1 column 2"
-                ),
                 line(
                     "a message came from \"jamfox/profiles\", a service this build takes nothing \
                      from"

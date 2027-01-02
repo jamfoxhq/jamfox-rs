@@ -16,8 +16,7 @@ publish = false
 rmp = "0.8.15"
 rmp-serde = "1.3.1"
 serde = { version = "1.0.229", features = ["derive", "std"] }
-# A key its type writes as JSON (`key json`), and a player's document, which the runtime carries
-# with their connect as JSON.
+# A key its type writes as JSON (`key json`).
 serde_json = "1.0.151"
 # What `jamfox::bytes` writes and reads a field with, as MessagePack's bytes, privately: nothing of
 # it is in the SDK's public API.
